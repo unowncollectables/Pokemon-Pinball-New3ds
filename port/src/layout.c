@@ -16,7 +16,7 @@ int gPortBallY = -1;                   // ball row on the tall board, -1 when un
 
 static u16 sTopBg[TW * PH];            // the painted strips without text, so the numbers can be redrawn cheaply
 static unsigned sScoreLo, sScoreHi; static int sLives, sCoins;
-static unsigned sShown[4] = { 1, 1, 1, 1 };
+static unsigned sShown[11] = { 1, 1, 1, 1 };
 void LayoutStats(unsigned lo, unsigned hi, int lives, int coins) { sScoreLo = lo; sScoreHi = hi; sLives = lives; sCoins = coins; }
 static int sPaintedView = -1, sPaintedField = -1;
 static int sMode = 1;                  // 1 = tall table, 0 = a 240x160 screen (menus, bonus stages)
@@ -41,7 +41,8 @@ void LayoutTableCols(int *topX0, int *topW, int *botX0, int *botW)
     else           { *topX0 = 80; *topW = 240; *botX0 = 40; *botW = 240; }
 }
 
-// ---- tiny 5x7 letters for the wordmark --------------------------------
+// ---- tiny 5x7 letters for the wordmark and the panels ------------------
+#define HEART '\x03'                   // the heart the game allows in high-score names
 static const struct { char c; u8 r[7]; } sFont[] = {
     {'A', {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}}, {'B', {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E}},
     {'C', {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E}}, {'D', {0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E}},
@@ -62,13 +63,29 @@ static const struct { char c; u8 r[7]; } sFont[] = {
     {'6', {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E}}, {'7', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}},
     {'8', {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}}, {'9', {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C}},
     {'-', {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00}}, {'/', {0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10}},
+    {'+', {0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00}}, {'?', {0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04}},
+    {'(', {0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02}}, {')', {0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08}},
+    {'&', {0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D}}, {HEART, {0x00, 0x0A, 0x1F, 0x1F, 0x0E, 0x04, 0x00}},
+    // narrow marks: one column wide; '.' and ',' take 2 columns so long scores fit the strips, the rest 4 (see Advance)
+    {'.', {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10}}, {',', {0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x10}},
+    {':', {0x00, 0x00, 0x08, 0x00, 0x00, 0x08, 0x00}}, {'!', {0x08, 0x08, 0x08, 0x08, 0x08, 0x00, 0x08}},
+    {'\'', {0x08, 0x08, 0x10, 0x00, 0x00, 0x00, 0x00}},
 };
 
 static inline u16 Rgb(int r, int g, int b) { return (u16)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)); }
 
+static inline int Advance(char c) { return c == '.' || c == ',' ? 2 : c == ':' || c == '!' || c == '\'' ? 4 : 6; }
+
+static int TextWidth(const char *s, int scale)
+{
+    int w = 0;
+    for (; *s; s++) w += Advance(*s) * scale;
+    return w > scale ? w - scale : w;      // no trailing gap
+}
+
 static void Text(u16 *img, int w, int x, int y, const char *s, int scale, u16 col)
 {
-    for (; *s; s++, x += 6 * scale) {
+    for (; *s; x += Advance(*s) * scale, s++) {
         for (unsigned k = 0; k < sizeof sFont / sizeof sFont[0]; k++) {
             if (sFont[k].c != *s) continue;
             for (int r = 0; r < 7; r++)
@@ -79,6 +96,38 @@ static void Text(u16 *img, int w, int x, int y, const char *s, int scale, u16 co
                                 img[(y + r * scale + dy) * w + x + c * scale + dx] = col;
         }
     }
+}
+
+// A score as the game keeps it (high part counts hundreds of millions), with commas.
+static void ScoreText(char *out, unsigned hi, unsigned lo)
+{
+    unsigned long long v = (unsigned long long)hi * 100000000ull + lo;
+    char rev[32]; int n = 0, d = 0;
+    do {
+        if (d && d % 3 == 0) rev[n++] = ',';
+        rev[n++] = (char)('0' + v % 10); v /= 10; d++;
+    } while (v);
+    for (int i = 0; i < n; i++) out[i] = rev[n - 1 - i];
+    out[n] = 0;
+}
+
+// The four characters of a high-score name, from the game's own alphabet.
+static void NameText(char *out, const unsigned *name)
+{
+    for (int i = 0; i < 4; i++) {
+        unsigned c = name[i];
+        out[i] = c < 26 ? (char)('A' + c) : c < 36 ? (char)('0' + c - 26) : c == 36 ? '.' : c == 37 ? ','
+               : c == 38 ? HEART : c == 39 ? '!' : c == 40 ? '-' : ' ';
+    }
+    out[4] = 0;
+}
+
+static void Number(char *out, unsigned v)
+{
+    char rev[12]; int n = 0;
+    do { rev[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+    for (int i = 0; i < n; i++) out[i] = rev[n - 1 - i];
+    out[n] = 0;
 }
 
 // One side strip, x0..x0+sw of an image w wide. inner = the column next to the table.
@@ -167,55 +216,76 @@ done:
 }
 
 // Number panel on the left top strip (1:1 view only): score, balls and coins, drawn in code.
+// label small, value as large as fits in sw - pad (at most 3x)
+static void StatTextFit(const char *label, const char *val, int y, int sw, int field, int x0, int pad)
+{
+    u16 lc = field == 0 ? Rgb(255, 190, 160) : Rgb(170, 215, 255), vc = Rgb(255, 255, 255);
+    int vs = 3;
+    while (vs > 1 && TextWidth(val, vs) > sw - pad) vs--;
+    Text(sTop, TW, x0 + (sw - TextWidth(label, 1)) / 2, y, label, 1, lc);
+    Text(sTop, TW, x0 + (sw - TextWidth(val, vs)) / 2, y + 12, val, vs, vc);
+}
+
 static void StatText(const char *label, const char *val, int y, int sw, int field, int x0)
 {
-    int ln = (int)strlen(label), vn = (int)strlen(val);
-    u16 lc = field == 0 ? Rgb(255, 190, 160) : Rgb(170, 215, 255), vc = Rgb(255, 255, 255);
-    int ls = 1;
-    int vs = (sw - 10) / (vn * 6);
-    if (vs < 1) vs = 1;
-    if (vs > 3) vs = 3;
-    Text(sTop, TW, x0 + (sw - ln * 6 * ls) / 2, y, label, ls, lc);
-    Text(sTop, TW, x0 + (sw - vn * 6 * vs) / 2, y + 12, val, vs, vc);
+    StatTextFit(label, val, y, sw, field, x0, 10);
 }
 
 static void DrawStats(int tx)
 {
-    unsigned cur[4] = { sScoreLo, sScoreHi, (unsigned)sLives, (unsigned)sCoins };
+    unsigned rec[PORT_REC_N];
+    PortGameRecords(rec);
+    int f = gPortField ? PORT_REC_FIELD : 0;
+    unsigned cur[11] = { sScoreLo, sScoreHi, (unsigned)sLives, (unsigned)sCoins, (unsigned)gPortField,
+                         rec[PORT_REC_CAUGHT], rec[PORT_REC_DEXTOTAL], rec[PORT_REC_HI + f], rec[PORT_REC_LO + f],
+                         rec[PORT_REC_NAME + f] | rec[PORT_REC_NAME + f + 1] << 8 | rec[PORT_REC_NAME + f + 2] << 16
+                             | rec[PORT_REC_NAME + f + 3] << 24, rec[PORT_REC_SEEN] };
     if (!memcmp(cur, sShown, sizeof cur)) return;
     memcpy(sShown, cur, sizeof cur);
     for (int y = 50; y < 200; y++) {
         memcpy(sTop + y * TW, sTopBg + y * TW, tx * 2);
-        if (gPortView) memcpy(sTop + y * TW + TW - tx, sTopBg + y * TW + TW - tx, tx * 2);
+        memcpy(sTop + y * TW + TW - tx, sTopBg + y * TW + TW - tx, tx * 2);
     }
-    char b[24];
-    unsigned long long sc = (unsigned long long)sScoreHi * 100000000ull + sScoreLo;
-    int n = 0; char rev[24];
-    do { rev[n++] = (char)('0' + sc % 10); sc /= 10; } while (sc);
-    for (int i = 0; i < n; i++) b[i] = rev[n - 1 - i];
-    b[n] = 0;
-    char bb[2] = { (char)('0' + (sLives < 0 ? 0 : sLives % 10)), 0 };
-    char cc[4]; int cn = 0, c = sCoins < 0 ? 0 : sCoins;
-    if (c >= 100) cc[cn++] = (char)('0' + c / 100 % 10);
-    if (c >= 10) cc[cn++] = (char)('0' + c / 10 % 10);
-    cc[cn++] = (char)('0' + c % 10); cc[cn] = 0;
+    char b[32], bb[4], cc[12];
+    ScoreText(b, sScoreHi, sScoreLo);
+    Number(bb, sLives < 0 ? 0 : (unsigned)sLives % 10);
+    Number(cc, sCoins < 0 ? 0 : (unsigned)sCoins % 1000);
     if (!gPortView) {
         StatText("SCORE", b, 56, tx, gPortField, 0);
         StatText("BALLS", bb, 108, tx, gPortField, 0);
         StatText("COINS", cc, 160, tx, gPortField, 0);
+        // right strip: this table's best score and who holds it, and the Pokedex
+        char best[32], who[8], dex[24], seen[12];
+        ScoreText(best, rec[PORT_REC_HI + f], rec[PORT_REC_LO + f]);
+        NameText(who, &rec[PORT_REC_NAME + f]);
+        Number(dex, rec[PORT_REC_CAUGHT]);
+        int n = (int)strlen(dex);
+        dex[n++] = '/';
+        Number(dex + n, rec[PORT_REC_DEXTOTAL]);
+        Number(seen, rec[PORT_REC_SEEN]);
+        int rx = TW - tx + 10, rw = tx - 22;                // clear of the neon tube and the bulbs
+        StatTextFit("BEST", best, 56, rw, gPortField, rx, 0);
+        int vs = 3;                                          // the scale the score was drawn at
+        while (vs > 1 && TextWidth(best, vs) > rw) vs--;
+        Text(sTop, TW, rx + (rw - TextWidth(who, 1)) / 2, 68 + 7 * vs + 5, who, 1, Rgb(255, 214, 120));
+        StatTextFit("CAUGHT", dex, 108, rw, gPortField, rx, 0);
+        StatTextFit("SEEN", seen, 160, rw, gPortField, rx, 0);
     } else {
         // the zoomed view keeps a slim readout in the 40 px margins: balls and coins left, score right
         StatText("BALLS", bb, 56, tx - 8, gPortField, 0);
         StatText("COINS", cc, 108, tx - 8, gPortField, 0);
         u16 lc = gPortField == 0 ? Rgb(255, 190, 160) : Rgb(170, 215, 255);
         int rx = TW - tx + 8, rw = tx - 8;
-        Text(sTop, TW, rx + (rw - 30) / 2, 56, "SCORE", 1, lc);
+        Text(sTop, TW, rx + (rw - TextWidth("SCORE", 1)) / 2, 56, "SCORE", 1, lc);
+        char d[24];                                         // digits only, in groups of three on their own rows
+        int n = 0;
+        for (const char *p = b; *p; p++) if (*p != ',') d[n++] = *p;
         int groups = (n + 2) / 3, first = n - (groups - 1) * 3;   // digits in the leading group
         int pos = 0;
         for (int g = 0; g < groups; g++) {
             char t[4]; int k = g ? 3 : first;
-            memcpy(t, b + pos, k); t[k] = 0; pos += k;
-            Text(sTop, TW, rx + (rw - k * 6) / 2, 70 + g * 10, t, 1, Rgb(255, 255, 255));
+            memcpy(t, d + pos, k); t[k] = 0; pos += k;
+            Text(sTop, TW, rx + (rw - TextWidth(t, 1)) / 2, 70 + g * 10, t, 1, Rgb(255, 255, 255));
         }
     }
     sDirty = 2;
@@ -461,14 +531,42 @@ static void PaintMenuPanels(int fill)
     const u16 white = Rgb(255, 255, 255), soft = Rgb(170, 190, 230), key = Rgb(255, 214, 120);
     Text(sBot, BW, (BW - 7 * 18) / 2, 14, "PINBALL", 3, white);
     Text(sBot, BW, (BW - 17 * 6) / 2, 42, "RUBY AND SAPPHIRE", 1, soft);
+    // records, from the save data: each table's best score and its name, and the Pokedex
+    unsigned rec[PORT_REC_N];
+    PortGameRecords(rec);
+    static const char *const tables[2] = { "RUBY BEST", "SAPPHIRE BEST" };
+    const u16 tcol[2] = { Rgb(255, 150, 130), Rgb(130, 190, 255) };
+    for (int f = 0; f < 2; f++) {
+        char sc[32], nm[8];
+        const unsigned *r = rec + f * PORT_REC_FIELD;
+        ScoreText(sc, r[PORT_REC_HI], r[PORT_REC_LO]);
+        NameText(nm, &r[PORT_REC_NAME]);
+        int y = 70 + f * 13;
+        Text(sBot, BW, 24, y, tables[f], 1, tcol[f]);
+        Text(sBot, BW, 232 - TextWidth(sc, 1), y, sc, 1, white);
+        Text(sBot, BW, 248, y, nm, 1, key);
+    }
+    {
+        char line[48], num[12];
+        strcpy(line, "CAUGHT ");
+        Number(num, rec[PORT_REC_CAUGHT]); strcat(line, num);
+        strcat(line, " OF ");
+        Number(num, rec[PORT_REC_DEXTOTAL]); strcat(line, num);
+        strcat(line, ", SEEN ");
+        Number(num, rec[PORT_REC_SEEN]); strcat(line, num);
+        Text(sBot, BW, 24, 96, "POKEDEX", 1, soft);
+        Text(sBot, BW, 96, 96, line, 1, white);
+    }
+    for (int x = 24; x < BW - 24; x++) sBot[108 * BW + x] = Rgb(70, 90, 150);
+    // controls, two columns
     static const char *const rows[][2] = {
-        { "L / R", "FLIPPERS" }, { "A", "LAUNCH AND SELECT" }, { "START", "PAUSE" },
-        { "3D SLIDER", "DEPTH" },
+        { "L / R", "FLIPPERS" }, { "A", "LAUNCH, SELECT" }, { "START", "PAUSE" },
+        { "Y", "SWITCH VIEW" }, { "3D SLIDER", "DEPTH" }, { "HOME", "SAVES, PAUSES" },
     };
-    for (int i = 0; i < 4; i++) {
-        int y = 70 + i * 20;
-        Text(sBot, BW, 24, y, rows[i][0], 2, key);
-        Text(sBot, BW, 144, y + 4, rows[i][1], 1, white);
+    for (int i = 0; i < 6; i++) {
+        int x = i & 1 ? 162 : 24, y = 114 + (i >> 1) * 11;
+        Text(sBot, BW, x, y, rows[i][0], 1, key);
+        Text(sBot, BW, x + (i & 1 ? 36 : 62), y, rows[i][1], 1, white);
     }
     PaintMenuButton(MENU_VIEW_TOP, MENU_VIEW_HEIGHT);
     Text(sBot, BW, 24, MENU_VIEW_TOP + 6, gPortView ? "VIEW: FOLLOW BALL" : "VIEW: WHOLE TABLE", 1, white);
@@ -486,7 +584,7 @@ static void PaintMenuPanels(int fill)
     Text(sBot, BW, (BW - 32 * 6) / 2, 210, "SELECT UP/DOWN SETS THE VIEW GAP", 1, soft);
     char b[40] = "BUILD ";
     int n = 6;
-    for (const char *p = PORT_BUILD_ID; *p && *p != '-' && n < 38; p++) b[n++] = *p;
+    for (const char *p = PORT_BUILD_ID; *p && *p != '-' && n < 38; p++) b[n++] = *p >= 'a' && *p <= 'z' ? (char)(*p - 32) : *p;
     b[n] = 0;
     Text(sBot, BW, BW - 8 - n * 6, PH - 14, b, 1, soft);
 }
@@ -505,9 +603,19 @@ static void Row3of2(const u16 *s, u16 *d)
 // A 240x160 picture on the top screen at 1.5x, filling the height; our own backdrop fills the sides.
 void LayoutMenuFrame(const u16 *src)
 {
+    static unsigned sRecSeen[PORT_REC_N], sTick;
+    int repaint = 0;
     if (sMode != 0) {
         sMode = 0;
         sPaintedView = -1;             // the table panels are painted again when play resumes
+        repaint = 1;
+    }
+    if (repaint || ++sTick % 30 == 0) {    // the records arrive with the save, and change after a game
+        unsigned rec[PORT_REC_N];
+        PortGameRecords(rec);
+        if (memcmp(rec, sRecSeen, sizeof rec)) { memcpy(sRecSeen, rec, sizeof rec); repaint = 1; }
+    }
+    if (repaint) {
         PaintMenuPanels(1);
         sDirty = 2;
     }

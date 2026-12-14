@@ -625,7 +625,7 @@ static Spr sTSpr[PORT_OAM_N];
 static u16 sTRow[TALL_H][PORT_OAM_N];   // per tall row: the sprites (indices into sTSpr, lowest OAM slot first) that touch it
 static u16 sTRowN[TALL_H];
 static u8 sTSemi[TALL_H];
-static unsigned sStSlow, sStRebuilt, sStSprites, sStFrames;   // diagnostics for the perf log
+static unsigned sStSlow, sStRebuilt, sStFrames;   // diagnostics for the perf log
 static u16 sStBld, sStDisp;
 static u32 sStMain, sStWait;           // microseconds: this core's share of the drawing, and the wait for the other core
 static int sUi0 = TALL_BAND;            // first tall row of the fixed-on-screen band, set per frame by the layout

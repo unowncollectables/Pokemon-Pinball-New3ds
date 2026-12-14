@@ -313,7 +313,7 @@ void GbaRunFrame(void)
             }
             sLastPresentMs = PlatTicksMs();
             if (!PlatPump()) { PortSaveFlushNow(); PlatShutdown(); exit(0); }
-            IO16(REG_KEYINPUT) = (~PlatKeys()) & 0x3FF;
+            IO16(REG_KEYINPUT) = (~PortSystemKeys(PlatKeys())) & 0x3FF;
         }
     }
     SetLine(160);                          // callers resume inside VBlank

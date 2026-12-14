@@ -383,8 +383,11 @@ void PlatLog(const char *fmt, ...)
 u32 PlatTicksMs(void) { return (u32)osGetTime(); }
 u32 PlatTicksUs(void) { return (u32)(svcGetSystemTick() * 1000000ull / SYSCLOCK_ARM11); }
 
+static aptHookCookie sAptCookie;
+
 void PlatShutdown(void)
 {
+    aptUnhook(&sAptCookie);
     if (sViewSaveAt) { sViewSaveAt = 0; WriteView(); }
     GpuShutdown(1);
     if (sLog) fclose(sLog);
@@ -433,6 +436,23 @@ static void OnException(ERRF_ExceptionInfo *ex, CpuRegisters *regs)
                (unsigned long)regs->r[4], (unsigned long)regs->r[5], (unsigned long)regs->r[6], (unsigned long)regs->r[7], stk);
 }
 
+// HOME Menu, sleep (lid closed) and exit: write what is pending first; coming back, pause a table in play.
+static void OnApt(APT_HookType hook, void *param)
+{
+    (void)param;
+    switch (hook) {
+    case APTHOOK_ONSUSPEND: case APTHOOK_ONSLEEP: case APTHOOK_ONEXIT:
+        PortSystemSuspend();
+        if (sViewSaveAt) { sViewSaveAt = 0; WriteView(); }
+        break;
+    case APTHOOK_ONRESTORE: case APTHOOK_ONWAKEUP:
+        PortSystemResume();
+        break;
+    default:
+        break;
+    }
+}
+
 void PlatInit(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -457,6 +477,7 @@ void PlatInit(int argc, char **argv)
     { char v[2] = { 0, 0 }; int n = PlatFileRead("view.cfg", v, 2); if (n >= 1) gPortView = v[0] == '1'; if (n >= 2 && v[1] >= 'A' && v[1] <= 'A' + 24) gPortSeam = v[1] - 'A'; }
     ClearTop();
     AudioInit();
+    aptHook(&sAptCookie, OnApt, NULL);
 }
 
 void AgbMain(void);

@@ -71,6 +71,29 @@ def check_table(command, output, field, view):
                 raise ValueError("the follow camera did not track a fast descent on Ruby")
 
 
+def check_system(command, output):
+    """Break the music and visit the HOME Menu mid-game: the music restarts and the table pauses."""
+    keys = "100:START,250:START,400:START,550:A,650:A,750:A,950:A+R,1050:A+R,1150:A+R,1250:A+R"
+    env = os.environ.copy()
+    env.update(PORT_TEST_SUSPEND="1300", PORT_TEST_BREAKBGM="1000", PORT_VIEW="0", PORT_DEPTH="0")
+    run = subprocess.run(
+        [*command, "--frames", "1600", "--keys", keys, "--out", str(output)],
+        env=env, capture_output=True, text=True, timeout=90,
+    )
+    if run.returncode:
+        raise ValueError(f"headless exited with status {run.returncode}")
+    log = run.stderr + run.stdout
+    broke = re.search(r"^check: broke (\d+) music track", log, re.M)
+    if not broke or int(broke.group(1)) == 0:
+        raise ValueError("no music was playing to break")
+    if "audio: restarted music" not in log:
+        raise ValueError("the music was not restarted after its tracks broke")
+    if not re.search(r"^check: suspend at frame 1300, table state 0$", log, re.M):
+        raise ValueError("the table was not in play when the HOME Menu opened")
+    if "system: table paused" not in log or not re.search(r"^check: table state 1 at", log, re.M):
+        raise ValueError("the table was not paused after the HOME Menu")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", nargs="?", type=Path, default=Path("build/pinball_headless"))
@@ -85,6 +108,12 @@ def main():
             except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
                 parser.exit(1, f"{table}, {layout}: {error}\n")
             print(f"PASS {table}, {layout}")
+    try:
+        with tempfile.TemporaryDirectory(prefix="pinball-check-") as output:
+            check_system([args.qemu, str(args.binary.resolve())], Path(output))
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        parser.exit(1, f"Music recovery and HOME Menu pause: {error}\n")
+    print("PASS Music recovery and HOME Menu pause")
 
 
 if __name__ == "__main__":
