@@ -139,6 +139,25 @@ static u32 sMixStart;
 // on the next fetch. Catch it, log which song and track, and stop the track.
 extern u8 gMPlayInfo_BGM[], gMPlayInfo_SE1[], gMPlayInfo_SE2[], gMPlayInfo_SE3[];
 
+// A track whose read pointer leaves ROM/RAM is stopped before the mixer can
+// follow it. If it was the music, PortAudioFrame starts the same song again
+// (outside the sound interrupt), so a glitch costs a moment of silence rather
+// than the rest of the table's music.
+static volatile int sBgmBroken;
+static int sBadDetailLogged;
+
+static void LogBadTrack(const u8 *tr)
+{
+    char line[200];
+    for (int row = -4; row < 5; row++) {
+        int off = row * 16;
+        int n = snprintf(line, sizeof line, "audio:  %s %c0x%02x:", row < 0 ? "before" : "track ", off < 0 ? '-' : '+', off < 0 ? -off : off);
+        for (int k = 0; k < 16; k++) n += snprintf(line + n, sizeof line - n, " %02x", tr[row * 16 + k]);
+        PlatLog("%s", line);
+    }
+    PlatLog("audio:  frame %u, table state %d", (unsigned)gPortFrame, PortGamePauseState());
+}
+
 static void AuditTracks(void)
 {
     static u8 *const players[4] = { gMPlayInfo_BGM, gMPlayInfo_SE1, gMPlayInfo_SE2, gMPlayInfo_SE3 };
@@ -155,9 +174,32 @@ static void AuditTracks(void)
             if (cmd >= 0x10000 && cmd < 0x04000000) continue;
             PlatLog("audio: bad track pointer %08x (%s track %u, song header %08x, flags %02x); track stopped",
                     cmd, names[p], (unsigned)i, (unsigned)*(u32 *)mp, tr[0]);
+            if (!sBadDetailLogged) { sBadDetailLogged = 1; LogBadTrack(tr); }
             tr[0] = 0;
+            if (p == 0) sBgmBroken = 1;
         }
     }
+}
+
+static void RecoverBgm(void)
+{
+    static u32 sLastAt, sWindowAt, sCount;
+    static int sGaveUp;
+    if (!sBgmBroken) return;
+    u32 now = gPortFrame;
+    if (sLastAt && now - sLastAt < 120) return;                 // at most one restart every 2 seconds
+    sBgmBroken = 0;
+    if (sGaveUp) return;
+    if (!sWindowAt || now - sWindowAt > 600) { sWindowAt = now; sCount = 0; }
+    if (++sCount > 3) {
+        sGaveUp = 1;
+        PlatLog("audio: music kept breaking (3 restarts in 10 s); leaving it stopped");
+        return;
+    }
+    sLastAt = now;
+    int song = PortBgmRestart();
+    if (song >= 0) PlatLog("audio: restarted music (song %d)", song);
+    else PlatLog("audio: could not find the music to restart it");
 }
 
 int PortAudioDump(char *dst, int cap)
@@ -226,4 +268,16 @@ void PortAudioAfterMix(void)
     PerfAdd(PERF_SOUND, PlatTicksUs() - sMixStart);
 }
 
-void PortAudioFrame(void) {}
+void PortAudioFrame(void) { RecoverBgm(); }
+
+// For the headless test: point every playing music track at nothing. Returns how many it broke.
+int PortAudioTestBreak(void)
+{
+    u8 *mp = gMPlayInfo_BGM;
+    u8 *tr = *(u8 **)(mp + 0x2C);
+    int n = 0;
+    if (*(u32 *)(mp + 0x34) != 0x68736D53 || !tr || mp[8] > 16) return 0;
+    for (u32 i = 0; i < mp[8]; i++, tr += 0x50)
+        if (tr[0] & 0x80) { *(u32 *)(tr + 0x40) = 0; n++; }
+    return n;
+}

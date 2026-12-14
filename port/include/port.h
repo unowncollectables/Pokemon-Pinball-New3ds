@@ -101,9 +101,23 @@ void PortSaveTick(void);               // flushes a dirty save once writes go qu
 void PortSaveFlushNow(void);
 #define PORT_SAVE_NAME "pinball.sav"
 
+// ---- Game state the port reads (generated into the game tree by tools/prepare.py: port_game.c) ----
+int  PortGamePauseState(void);         // -1 not on a table, 0 playing, 1 paused, 2 playing but START is ignored right now
+enum { PORT_REC_CAUGHT, PORT_REC_SEEN, PORT_REC_DEXTOTAL,
+       PORT_REC_HI, PORT_REC_LO, PORT_REC_NAME,                 // Ruby; Sapphire follows at +PORT_REC_FIELD
+       PORT_REC_FIELD = 6, PORT_REC_N = 15 };
+void PortGameRecords(unsigned int *rec);   // PORT_REC_N values from the save data in memory
+int  PortBgmRestart(void);             // start the current music again from its beginning; song number or -1
+
+// ---- System events (system.c) ----------------------------------------------
+void PortSystemSuspend(void);          // HOME Menu, sleep or exit is coming: write what is pending
+void PortSystemResume(void);           // back from the HOME Menu or sleep: pause a table that was in play
+u16  PortSystemKeys(u16 keys);         // once per frame: the player's keys plus any press the port makes for them
+
 // ---- Crash logger ----------------------------------------------------
 void CrashInit(void);
 void CrashNote(const char *fmt, ...);  // breadcrumb ring, written out on a crash
+int PortAudioTestBreak(void);            // headless test only: breaks the music's tracks
 int PortAudioDump(char *dst, int cap);   // sound-engine state for the crash report
 void CrashFatal(const char *fmt, ...) __attribute__((noreturn));
 

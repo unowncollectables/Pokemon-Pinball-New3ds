@@ -81,7 +81,29 @@ static void FinishWav(void)
     fclose(sWav); sWav = NULL;
 }
 
-int PlatPump(void) { return gPortFrame < sMaxFrames; }
+// Test hooks: PORT_TEST_SUSPEND=<frame> acts as if the HOME Menu opened and closed at that frame;
+// PORT_TEST_BREAKBGM=<frame> breaks the music's read pointer, as the rare music cut-out did.
+int PlatPump(void)
+{
+    static int sInit, sSuspendAt = -1, sBreakAt = -1;
+    if (!sInit) {
+        sInit = 1;
+        const char *e = getenv("PORT_TEST_SUSPEND");
+        if (e) sSuspendAt = atoi(e);
+        e = getenv("PORT_TEST_BREAKBGM");
+        if (e) sBreakAt = atoi(e);
+    }
+    if ((int)gPortFrame == sSuspendAt) {
+        printf("check: suspend at frame %u, table state %d\n", (unsigned)gPortFrame, PortGamePauseState());
+        PortSystemSuspend();
+        PortSystemResume();
+    }
+    if ((int)gPortFrame == sBreakAt)
+        printf("check: broke %d music track(s) at frame %u\n", PortAudioTestBreak(), (unsigned)gPortFrame);
+    if (sSuspendAt >= 0 && (int)gPortFrame == sSuspendAt + 240)
+        printf("check: table state %d at frame %u\n", PortGamePauseState(), (unsigned)gPortFrame);
+    return gPortFrame < sMaxFrames;
+}
 
 u16 PlatKeys(void)
 {

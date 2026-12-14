@@ -65,6 +65,22 @@ Files live in `sdmc:/3ds/pinball-rs/`: `pinball.sav`, `pinball.sav.bak` (the pre
 complete save), `log.txt`, and `crash.txt` if something goes wrong. If the main
 save is missing or incomplete, the port loads the backup and rewrites the main save.
 
+Pressing HOME, closing the lid or quitting writes any pending save and view setting to the SD card
+first. Coming back from the HOME Menu or sleep, a table in play (or a bonus stage) is paused the way a
+player would pause it, with one press of START, so the ball never drains while you find the buttons;
+`log.txt` shows `system: table paused`.
+
+The sound safety net stops any music or effect track whose read pointer leaves the game's memory. If
+that was the music, the same song starts again from its beginning (at most once every 2 seconds, and
+it gives up after 3 restarts in 10 seconds). `log.txt` gets an `audio: bad track pointer` line, the
+broken track's bytes once per session, and `audio: restarted music`.
+
+The menu's bottom screen shows each table's best score and its name, the Pokédex (caught, list length,
+seen) and the controls. In the 1:1 table view the right-hand panel shows the current table's best score,
+who holds it, and the Pokédex counts. Test switches for the headless build: `PORT_TEST_SUSPEND=<frame>`
+acts as a visit to the HOME Menu at that frame, `PORT_TEST_BREAKBGM=<frame>` breaks the music's tracks;
+`scripts/check_gameplay.py` uses both.
+
 Tap **View** on the bottom settings panel to switch layouts. **Y** switches
 views during play. The renderer control shows the active table renderer and the
 setting saved for the next launch.
