@@ -83,20 +83,76 @@ static int TextWidth(const char *s, int scale)
     return w > scale ? w - scale : w;      // no trailing gap
 }
 
-static void Text(u16 *img, int w, int x, int y, const char *s, int scale, u16 col)
+static const u8 *Glyph(char c)
 {
+    for (unsigned k = 0; k < sizeof sFont / sizeof sFont[0]; k++)
+        if (sFont[k].c == c) return sFont[k].r;
+    return NULL;
+}
+
+static inline int GlyphBit(const u8 *g, int r, int c) { return r >= 0 && r < 7 && c >= 0 && c < 5 && (g[r] & (0x10 >> c)); }
+
+// Our own lettering, drawn the way a remaster would: at 2x and 3x the inside corners of diagonal strokes are
+// filled in (the curves of S, 2, 3, the slopes of V, W, Z...) so letters read as smooth shapes rather than
+// stacked blocks, and every letter casts a soft shadow (the panel underneath at half brightness, offset down
+// and right) so it stands off the painted panels. The 1x letters keep their exact pixels and get the shadow only.
+// The height of the images the text goes into: the top panel and the bottom one are both 240 rows.
+static void TextG(u16 *img, int w, int x, int y, const char *s, int scale, u16 col, u16 col2)
+{
+    u8 m[7 * 3 + 2][6 * 3 + 2];                       // one letter's coverage, scale at most 3
+    if (scale > 3) scale = 3;
+    const int sh = scale >= 2 ? 2 : 1;                // shadow offset
     for (; *s; x += Advance(*s) * scale, s++) {
-        for (unsigned k = 0; k < sizeof sFont / sizeof sFont[0]; k++) {
-            if (sFont[k].c != *s) continue;
-            for (int r = 0; r < 7; r++)
-                for (int c = 0; c < 5; c++)
-                    if (sFont[k].r[r] & (0x10 >> c))
-                        for (int dy = 0; dy < scale; dy++)
-                            for (int dx = 0; dx < scale; dx++)
-                                img[(y + r * scale + dy) * w + x + c * scale + dx] = col;
+        const u8 *g = Glyph(*s);
+        if (!g) continue;
+        memset(m, 0, sizeof m);
+        for (int r = 0; r < 7; r++)
+            for (int c = 0; c < 5; c++) {
+                if (GlyphBit(g, r, c)) {
+                    for (int dy = 0; dy < scale; dy++)
+                        for (int dx = 0; dx < scale; dx++) m[r * scale + dy][c * scale + dx] = 1;
+                    continue;
+                }
+                if (scale < 2) continue;
+                // an empty cell between two set neighbours that meet at a corner: fill that corner with a small triangle
+                int up = GlyphBit(g, r - 1, c), dn = GlyphBit(g, r + 1, c), lf = GlyphBit(g, r, c - 1), rt = GlyphBit(g, r, c + 1);
+                for (int dy = 0; dy < scale; dy++)
+                    for (int dx = 0; dx < scale; dx++) {
+                        int tl = dx + dy, tr = (scale - 1 - dx) + dy, bl = dx + (scale - 1 - dy), br = (scale - 1 - dx) + (scale - 1 - dy);
+                        int lim = scale == 2 ? 0 : 1;
+                        if ((up && lf && !dn && !rt && tl <= lim) || (up && rt && !dn && !lf && tr <= lim)
+                            || (dn && lf && !up && !rt && bl <= lim) || (dn && rt && !up && !lf && br <= lim))
+                            m[r * scale + dy][c * scale + dx] = 1;
+                    }
+            }
+        const int gh = 7 * scale, gw = 5 * scale;
+        // shadow first: the panel at half brightness where the letter (moved down and right) covers it but the letter does not
+        for (int r = 0; r < gh; r++)
+            for (int c = 0; c < gw; c++) {
+                if (!m[r][c]) continue;
+                int sy = y + r + sh, sx = x + c + sh;
+                if (sy >= PH || sx >= w) continue;
+                int rr = r + sh, cc = c + sh;
+                if (rr < gh && cc < gw && m[rr][cc]) continue;
+                u16 *p = &img[sy * w + sx];
+                *p = (u16)((*p >> 1) & 0x7BEF);
+            }
+        for (int r = 0; r < gh; r++) {
+            u16 rc = col;
+            if (col2 != col) {                        // a vertical blend from col at the top to col2 at the bottom
+                int t = gh > 1 ? r * 32 / (gh - 1) : 0;
+                int r5 = ((col >> 11) * (32 - t) + (col2 >> 11) * t) >> 5;
+                int g6 = (((col >> 5) & 63) * (32 - t) + ((col2 >> 5) & 63) * t) >> 5;
+                int b5 = ((col & 31) * (32 - t) + (col2 & 31) * t) >> 5;
+                rc = (u16)(r5 << 11 | g6 << 5 | b5);
+            }
+            for (int c = 0; c < gw; c++)
+                if (m[r][c] && y + r < PH && x + c < w) img[(y + r) * w + x + c] = rc;
         }
     }
 }
+
+static void Text(u16 *img, int w, int x, int y, const char *s, int scale, u16 col) { TextG(img, w, x, y, s, scale, col, col); }
 
 // A score as the game keeps it (high part counts hundreds of millions), with commas.
 static void ScoreText(char *out, unsigned hi, unsigned lo)
@@ -133,10 +189,11 @@ static void Number(char *out, unsigned v)
 // One side strip, x0..x0+sw of an image w wide. inner = the column next to the table.
 // Drawn like the side of an arcade table: dark cabinet panel, a chrome rail against the playfield,
 // a neon tube in the table's colour and a column of lit bulbs.
-static void Strip(u16 *img, int w, int x0, int sw, int inner, int field)
+// narrow: the slim margins of the following view, which keep their room for the readout (no glow, no bulbs).
+static void Bulbs(u16 *img, int w, int x0, int sw, int inner, int field, int top);
+static void Strip(u16 *img, int w, int x0, int sw, int inner, int field, int narrow, int top)
 {
     const int ruby = field == 0;
-    const int narrow = sw <= 40;                                // the 40 px margins keep their room for the readout
     const int ar = ruby ? 255 : 90, ag = ruby ? 70 : 170, ab = ruby ? 60 : 255;     // accent
     for (int y = 0; y < PH; y++) {
         int t = y * 255 / (PH - 1);
@@ -164,12 +221,22 @@ static void Strip(u16 *img, int w, int x0, int sw, int inner, int field)
             img[y * w + x] = Rgb(cr > 255 ? 255 : cr, cg > 255 ? 255 : cg, cb > 255 ? 255 : cb);
         }
     }
-    // a column of bulbs, every second one lit brighter, set between the glow and the screen edge
-    int bd = narrow ? -1 : sw - 8;       // against the screen edge, clear of the readout
-    if (bd < 0) return;
+    if (!narrow) Bulbs(img, w, x0, sw, inner, field, top);
+}
+
+// The bulbs. In the whole-table view they chase: two lit bulbs climb each column, one step every BULB_STEP frames,
+// and all of them blink together for a second when a ball is lost or won (see AnimateBulbs).
+#define BULB_STEP 10
+static int sBulbPhase, sBulbFlash;
+static void Bulbs(u16 *img, int w, int x0, int sw, int inner, int field, int top)
+{
+    const int ruby = field == 0;
+    const int ar = ruby ? 255 : 90, ag = ruby ? 70 : 170, ab = ruby ? 60 : 255;
+    int bd = sw - 8;                     // against the screen edge, clear of the readout
     int bx = inner ? x0 + sw - 1 - bd : x0 + bd;
     for (int cy = 14, k = 0; cy < PH - 8; cy += 18, k++) {
-        int lit = k & 1;
+        if (top && cy < 50) continue;    // the top screen's wordmark sits there
+        int lit = sBulbFlash ? sBulbFlash & 1 : ((k + sBulbPhase) & 3) < 2;
         for (int dy = -4; dy <= 4; dy++)
             for (int dx = -4; dx <= 4; dx++) {
                 int q = dx * dx + dy * dy;
@@ -188,16 +255,39 @@ static void Strip(u16 *img, int w, int x0, int sw, int inner, int field)
     }
 }
 
+// A recessed display window for the following view's readout: a dark glass panel tinted with the table's colour,
+// shaded on its top and left edges and lit on the bottom and right ones, as if set into the cabinet side.
+static void Window(u16 *img, int w, int x0, int y0, int ww, int wh, int field)
+{
+    for (int y = y0; y < y0 + wh; y++)
+        for (int x = x0; x < x0 + ww; x++) {
+            int ex = x - x0, ey = y - y0;
+            u16 c;
+            if (ey == 0 || ex == 0) c = Rgb(6, 6, 10);                                  // shaded edge
+            else if (ey == wh - 1 || ex == ww - 1) c = Rgb(120, 126, 140);              // lit edge
+            else {
+                int glow = ey < 4 ? (4 - ey) * 3 : 0;                                   // a little reflection at the top
+                c = field == 0 ? Rgb(20 + glow, 6 + glow, 10 + glow) : Rgb(6 + glow, 12 + glow, 30 + glow);
+            }
+            img[y * w + x] = c;
+        }
+}
+
 static void Paint(void)
 {
     int tx, tw, bx, bw;
     LayoutTableCols(&tx, &tw, &bx, &bw);
     // left and right strips on both panels
-    Strip(sTop, TW, 0, tx, 1, gPortField);
-    Strip(sTop, TW, tx + tw, TW - tx - tw, 0, gPortField);
-    if (bx) {
-        Strip(sBot, BW, 0, bx, 1, gPortField);
-        Strip(sBot, BW, bx + bw, BW - bx - bw, 0, gPortField);
+    Strip(sTop, TW, 0, tx, 1, gPortField, gPortView, 1);
+    Strip(sTop, TW, tx + tw, TW - tx - tw, 0, gPortField, gPortView, 1);
+    if (bx) {                          // the whole-table view's bottom strips get the full trim too: glow and bulbs
+        Strip(sBot, BW, 0, bx, 1, gPortField, 0, 0);
+        Strip(sBot, BW, bx + bw, BW - bx - bw, 0, gPortField, 0, 0);
+    }
+    if (gPortView) {                   // the following view's readout sits in display windows: balls and coins left, the score right
+        Window(sTop, TW, 2, 59, tx - 10, 28, gPortField);
+        Window(sTop, TW, 2, 105, tx - 10, 28, gPortField);
+        Window(sTop, TW, TW - tx + 8, 59, tx - 10, 48, gPortField);
     }
     // wordmark on the wide top strips, as large as fits
     const char *name = gPortField == 0 ? "RUBY" : "SAPPHIRE";
@@ -220,10 +310,48 @@ done:
 static void StatTextFit(const char *label, const char *val, int y, int sw, int field, int x0, int pad)
 {
     u16 lc = field == 0 ? Rgb(255, 190, 160) : Rgb(170, 215, 255), vc = Rgb(255, 255, 255);
+    u16 vc2 = field == 0 ? Rgb(255, 196, 176) : Rgb(176, 220, 255);    // the numbers fade from white into the table's tint
     int vs = 3;
     while (vs > 1 && TextWidth(val, vs) > sw - pad) vs--;
     Text(sTop, TW, x0 + (sw - TextWidth(label, 1)) / 2, y, label, 1, lc);
-    Text(sTop, TW, x0 + (sw - TextWidth(val, vs)) / 2, y + 12, val, vs, vc);
+    TextG(sTop, TW, x0 + (sw - TextWidth(val, vs)) / 2, y + 12, val, vs, vc, vs > 1 ? vc2 : vc);
+}
+
+// A progress bar: a dark trough with a chrome edge, filled to `part` of `whole` in col and to `ghost` of it in a dim col.
+static void Bar(u16 *img, int w, int x0, int y0, int bw, int bh, unsigned part, unsigned ghost, unsigned whole, u16 col)
+{
+    if (!whole) whole = 1;
+    if (part > whole) part = whole;
+    if (ghost > whole) ghost = whole;
+    int fill = (int)((unsigned long long)part * (unsigned)(bw - 2) / whole), gfill = (int)((unsigned long long)ghost * (unsigned)(bw - 2) / whole);
+    if (part && !fill) fill = 1;
+    if (ghost && !gfill) gfill = 1;
+    const u16 dim = (u16)((col >> 2) & 0x39E7), edge = Rgb(150, 156, 170), trough = Rgb(14, 14, 22);
+    for (int y = y0; y < y0 + bh; y++)
+        for (int x = x0; x < x0 + bw; x++) {
+            int ix = x - x0 - 1, iy = y - y0;
+            u16 c = edge;
+            if (iy > 0 && iy < bh - 1 && ix >= 0 && ix < bw - 2) {
+                c = ix < fill ? col : ix < gfill ? dim : trough;
+                if (iy == 1 && ix < fill) c = (u16)(((c & 0xF7DE) >> 1) + (0xF7DE >> 1));   // a light line along the top of the fill
+            }
+            img[y * w + x] = c;
+        }
+}
+
+// A small cut gem in the table's colour (ruby red or sapphire blue): a diamond with lit and shaded facets and a glint.
+static void Gem(u16 *img, int w, int cx, int cy, int field)
+{
+    const int ar = field == 0 ? 235 : 70, ag = field == 0 ? 50 : 130, ab = field == 0 ? 60 : 250;
+    for (int dy = -4; dy <= 4; dy++)
+        for (int dx = -4; dx <= 4; dx++) {
+            int a = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+            if (a > 4) continue;
+            int k = a == 4 ? 45 : dy < 0 ? (dx <= 0 ? 150 : 115) : (dx <= 0 ? 85 : 60);    // facet brightness, percent
+            int r = ar * k / 100, g = ag * k / 100, b = ab * k / 100;
+            if (dx == -1 && dy == -2) r = g = b = 255;
+            img[(cy + dy) * w + cx + dx] = Rgb(r > 255 ? 255 : r, g > 255 ? 255 : g, b > 255 ? 255 : b);
+        }
 }
 
 static void StatText(const char *label, const char *val, int y, int sw, int field, int x0)
@@ -269,14 +397,17 @@ static void DrawStats(int tx)
         while (vs > 1 && TextWidth(best, vs) > rw) vs--;
         Text(sTop, TW, rx + (rw - TextWidth(who, 1)) / 2, 68 + 7 * vs + 5, who, 1, Rgb(255, 214, 120));
         StatTextFit("CAUGHT", dex, 108, rw, gPortField, rx, 0);
+        Bar(sTop, TW, rx, 146, rw, 5, rec[PORT_REC_CAUGHT], rec[PORT_REC_SEEN], rec[PORT_REC_DEXTOTAL],
+            gPortField == 0 ? Rgb(255, 110, 90) : Rgb(110, 180, 255));
         StatTextFit("SEEN", seen, 160, rw, gPortField, rx, 0);
     } else {
         // the zoomed view keeps a slim readout in the 40 px margins: balls and coins left, score right
-        StatText("BALLS", bb, 56, tx - 8, gPortField, 0);
-        StatText("COINS", cc, 108, tx - 8, gPortField, 0);
+        // (labels above the display windows that Paint set into the margins, the numbers inside them)
+        StatTextFit("BALLS", bb, 50, tx - 8, gPortField, 1, 10);
+        StatTextFit("COINS", cc, 96, tx - 8, gPortField, 1, 10);
         u16 lc = gPortField == 0 ? Rgb(255, 190, 160) : Rgb(170, 215, 255);
-        int rx = TW - tx + 8, rw = tx - 8;
-        Text(sTop, TW, rx + (rw - TextWidth("SCORE", 1)) / 2, 56, "SCORE", 1, lc);
+        int rx = TW - tx + 8, rw = tx - 9;
+        Text(sTop, TW, rx + (rw - TextWidth("SCORE", 1)) / 2, 50, "SCORE", 1, lc);
         char d[24];                                         // digits only, in groups of three on their own rows
         int n = 0;
         for (const char *p = b; *p; p++) if (*p != ',') d[n++] = *p;
@@ -285,7 +416,7 @@ static void DrawStats(int tx)
         for (int g = 0; g < groups; g++) {
             char t[4]; int k = g ? 3 : first;
             memcpy(t, d + pos, k); t[k] = 0; pos += k;
-            Text(sTop, TW, rx + (rw - TextWidth(t, 1)) / 2, 70 + g * 10, t, 1, Rgb(255, 255, 255));
+            Text(sTop, TW, rx + (rw - TextWidth(t, 1)) / 2, 59 + (48 - (groups * 10 - 3)) / 2 + g * 10, t, 1, Rgb(255, 255, 255));
         }
     }
     sDirty = 2;
@@ -400,6 +531,34 @@ static void SideJob(void *arg)
     if (a->hasR) ZoomPanel(&a->r);
 }
 
+// Whole-table view: steps the bulbs' chase, and blinks them all when the ball count changes. Only the bulbs are repainted
+// (into the panels and the clean copy the numbers are drawn over); the number panels are drawn again on top of them.
+static void AnimateBulbs(void)
+{
+    static int sTick, sLastLives = -1, sLastField = -1;
+    if (gPortView || sMode != 1) { sLastLives = -1; return; }
+    if (gPortField != sLastField) { sLastField = gPortField; sLastLives = -1; }
+    if (sLives != sLastLives) {
+        if (sLastLives >= 0 && sLives >= 0 && sLives < 10) { sBulbFlash = 12; sTick = BULB_STEP; }
+        sLastLives = sLives;
+    }
+    if (++sTick < (sBulbFlash ? 5 : BULB_STEP)) return;
+    sTick = 0;
+    if (sBulbFlash) sBulbFlash--;
+    else sBulbPhase = (sBulbPhase + 1) & 3;
+    int tx, tw, bx, bw;
+    LayoutTableCols(&tx, &tw, &bx, &bw);
+    Bulbs(sTop, TW, 0, tx, 1, gPortField, 1);
+    Bulbs(sTop, TW, tx + tw, TW - tx - tw, 0, gPortField, 1);
+    Bulbs(sTopBg, TW, 0, tx, 1, gPortField, 1);
+    Bulbs(sTopBg, TW, tx + tw, TW - tx - tw, 0, gPortField, 1);
+    if (bx) {
+        Bulbs(sBot, BW, 0, bx, 1, gPortField, 0);
+        Bulbs(sBot, BW, bx + bw, BW - bx - bw, 0, gPortField, 0);
+    }
+    sShown[0] = ~0u;                   // the numbers go back on top, and the panels are copied to the screens
+}
+
 // Margin art and number panels: repainted only when the view or the table changes, or the numbers do.
 // Both presenters need this; only the CPU one then copies the table into the panel images.
 void LayoutPrepare(void)
@@ -416,6 +575,7 @@ void LayoutPrepare(void)
     {
         int tx, tw, bx, bw;
         LayoutTableCols(&tx, &tw, &bx, &bw);
+        AnimateBulbs();
         DrawStats(tx);
     }
 }
@@ -556,6 +716,7 @@ static void PaintBonusBottom(int bf)
         const unsigned *r = rec + main * PORT_REC_FIELD;
         ScoreText(best, r[PORT_REC_HI], r[PORT_REC_LO]);
         NameText(who, &r[PORT_REC_NAME]);
+        Gem(sBot, BW, 15, 161, main);
         Text(sBot, BW, 24, 158, main ? "SAPPHIRE BEST" : "RUBY BEST", 1, tint);
         Text(sBot, BW, 232 - TextWidth(best, 1), 158, best, 1, white);
         Text(sBot, BW, 248, 158, who, 1, key);
@@ -621,6 +782,7 @@ static void PaintMenuPanels(int fill)
         ScoreText(sc, r[PORT_REC_HI], r[PORT_REC_LO]);
         NameText(nm, &r[PORT_REC_NAME]);
         int y = 70 + f * 13;
+        Gem(sBot, BW, 15, y + 3, f);
         Text(sBot, BW, 24, y, tables[f], 1, tcol[f]);
         Text(sBot, BW, 232 - TextWidth(sc, 1), y, sc, 1, white);
         Text(sBot, BW, 248, y, nm, 1, key);
@@ -633,10 +795,11 @@ static void PaintMenuPanels(int fill)
         Number(num, rec[PORT_REC_DEXTOTAL]); strcat(line, num);
         strcat(line, ", SEEN ");
         Number(num, rec[PORT_REC_SEEN]); strcat(line, num);
-        Text(sBot, BW, 24, 96, "POKEDEX", 1, soft);
-        Text(sBot, BW, 96, 96, line, 1, white);
+        Text(sBot, BW, 24, 95, "POKEDEX", 1, soft);
+        Text(sBot, BW, 96, 95, line, 1, white);
+        Bar(sBot, BW, 96, 104, BW - 24 - 96, 5, rec[PORT_REC_CAUGHT], rec[PORT_REC_SEEN], rec[PORT_REC_DEXTOTAL], Rgb(255, 214, 120));
     }
-    for (int x = 24; x < BW - 24; x++) sBot[108 * BW + x] = Rgb(70, 90, 150);
+    for (int x = 24; x < BW - 24; x++) sBot[110 * BW + x] = Rgb(70, 90, 150);
     // controls, two columns
     static const char *const rows[][2] = {
         { "L / R", "FLIPPERS" }, { "A", "LAUNCH, SELECT" }, { "START", "PAUSE" },
