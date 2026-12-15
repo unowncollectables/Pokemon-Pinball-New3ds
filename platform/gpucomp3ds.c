@@ -70,9 +70,21 @@ static unsigned sDirtyLo = 0xFFFFFFFFu, sDirtyHi;
 static unsigned sStFrames, sStQuads, sStDecoded, sStResets, sStUploadRows;
 static char sDbg = '0';                  // gpuc.dbg: debug switches for bring-up (see GpucCompose)
 
+static void GpucFree(void);
+static int GpucInitAll(int uProj);
+
+// Sets up the compositor; on any failure everything made so far is given back (VRAM and linear memory are scarce, and
+// the presenter keeps running without the compositor).
 int GpucInit(int uProj)
 {
     if (sReady) return 1;
+    if (GpucInitAll(uProj)) return 1;
+    GpucFree();
+    return 0;
+}
+
+static int GpucInitAll(int uProj)
+{
     sUProj = uProj;
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 8; x++)
@@ -520,16 +532,34 @@ void GpucStats(void)
     sStFrames = sStQuads = sStDecoded = sStUploadRows = 0;
 }
 
+static void TexFree(C3D_Tex *t)
+{
+    if (t->data) C3D_TexDelete(t);
+    memset(t, 0, sizeof *t);
+}
+
+// Gives back every texture, render target and buffer (also the ones a failed GpucInit made).
+static void GpucFree(void)
+{
+    if (sRtL) C3D_RenderTargetDelete(sRtL);
+    if (sRtR) C3D_RenderTargetDelete(sRtR);
+    if (sRtS) C3D_RenderTargetDelete(sRtS);
+    sRtL = sRtR = sRtS = NULL;
+    TexFree(&sRtTexL); TexFree(&sRtTexR); TexFree(&sSprTex); TexFree(&sAtlas); TexFree(&sBandTex);
+    TexFree(&sBackTex); TexFree(&sFadeTex); TexFree(&sSheetTex);
+    for (int i = 0; i < 3; i++) { TexFree(&sLayerTex[i]); if (sStageLayer[i]) linearFree(sStageLayer[i]); sStageLayer[i] = NULL; }
+    if (sStageBand) linearFree(sStageBand);
+    if (sVb) linearFree(sVb);
+    if (sRb) linearFree(sRb);
+    free(sTab); free(sSq);
+    sTab = NULL; sSq = NULL; sVb = NULL; sRb = NULL; sStageBand = NULL;
+    sNextSlot = 0; sBandUp = 0;
+    PpuGpuSetStage(sStageLayer, NULL);
+}
+
 void GpucShutdown(void)
 {
     if (!sReady) return;
     sReady = 0;
-    if (sRtL) C3D_RenderTargetDelete(sRtL);
-    if (sRtR) C3D_RenderTargetDelete(sRtR);
-    sRtL = sRtR = NULL;
-    C3D_TexDelete(&sRtTexL); C3D_TexDelete(&sRtTexR); C3D_TexDelete(&sAtlas); C3D_TexDelete(&sBandTex);
-    for (int i = 0; i < 3; i++) { C3D_TexDelete(&sLayerTex[i]); linearFree(sStageLayer[i]); sStageLayer[i] = NULL; }
-    linearFree(sStageBand); linearFree(sVb); linearFree(sRb);
-    free(sTab); free(sSq);
-    sTab = NULL; sSq = NULL; sVb = NULL; sRb = NULL; sStageBand = NULL;
+    GpucFree();
 }
