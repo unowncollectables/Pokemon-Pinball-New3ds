@@ -389,6 +389,13 @@ void PlatShutdown(void)
 {
     aptUnhook(&sAptCookie);
     if (sViewSaveAt) { sViewSaveAt = 0; WriteView(); }
+    // The drawing helper on core 2 is told to finish and waited for (at most a second), so it never runs during exit.
+    if (sWorkerState == 1) {
+        sQuit = 1;
+        LightEvent_Signal(&sGo);
+        if (R_SUCCEEDED(threadJoin(sWorker, 1000000000ULL))) threadFree(sWorker);
+        sWorkerState = -1;
+    }
     GpuShutdown(1);
     if (sLog) fclose(sLog);
     if (sAudioOk) { ndspChnWaveBufClear(0); ndspExit(); linearFree(sAudioMem); }
@@ -444,6 +451,7 @@ static void OnApt(APT_HookType hook, void *param)
     case APTHOOK_ONSUSPEND: case APTHOOK_ONSLEEP: case APTHOOK_ONEXIT:
         PortSystemSuspend();
         if (sViewSaveAt) { sViewSaveAt = 0; WriteView(); }
+        GpuSuspendNote();                           // the GPU presenter has been running fine: no SAFE BOOT if the console never wakes
         break;
     case APTHOOK_ONRESTORE: case APTHOOK_ONWAKEUP:
         PortSystemResume();

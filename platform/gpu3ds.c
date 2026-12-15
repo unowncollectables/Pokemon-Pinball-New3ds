@@ -343,6 +343,13 @@ void GpuPresentTall(const u16 *tall, const u16 *right)
     if (sGuardFrames >= 0 && ++sGuardFrames >= GUARD_FRAMES) { GuardRemove(); PlatLog("gpu: %d good frames, boot guard removed", GUARD_FRAMES); }
 }
 
+// HOME Menu, sleep or exit: after a second of good GPU frames the boot guard goes, so a console that runs out of battery
+// while asleep does not come back in SAFE BOOT.
+void GpuSuspendNote(void)
+{
+    if (sState > 0 && sGuardFrames >= 60) { GuardRemove(); PlatLog("gpu: boot guard removed before suspend"); }
+}
+
 // Waits until citro3d's queue (the last transfer and its screen swap) is finished: an empty frame with a flush, then a vblank.
 void GpuIdle(void)
 {

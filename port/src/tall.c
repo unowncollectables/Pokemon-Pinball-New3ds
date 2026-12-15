@@ -16,8 +16,13 @@ static u8 sYWv[PORT_OAM_N];
 
 #include <stdlib.h>
 extern int gPortField, gPortBallY;
+int gPortGameState = -1;               // the game's main state this frame (written by the patched main loop)
+int gPortFieldRaw = -1;                // the game's field: 0 Ruby, 1 Sapphire, 2-7 the bonus stages
+int gPortLastMain;                     // the last main table played (a bonus stage borrows its colours)
 void PortUpdateTall(int on, int field, int ballY)
 {
+    gPortFieldRaw = field;
+    if (on && (field == 0 || field == 1)) gPortLastMain = field;
     static int sLastOn = -1, sLastField = -1;
     if (on != sLastOn || field != sLastField) { PpuLightReset(); sLastOn = on; sLastField = field; }
     gPortField = field == 1 ? 1 : 0;

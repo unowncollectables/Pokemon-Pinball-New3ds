@@ -489,6 +489,90 @@ static const char *GpuModeName(int mode)
     }
 }
 
+// The game state, kept by the patched main loop: during a bonus stage the bottom screen shows that stage, not the settings.
+extern int gPortGameState, gPortFieldRaw, gPortLastMain;
+#define GAME_STATE_MAIN 2
+static int BonusField(void)
+{
+    return gPortGameState == GAME_STATE_MAIN && gPortFieldRaw >= 2 && gPortFieldRaw <= 7 ? gPortFieldRaw : 0;
+}
+
+static void PaintBotBackdrop(void)
+{
+    for (int y = 0; y < PH; y++) {
+        int t = y * 255 / (PH - 1);
+        for (int x = 0; x < BW; x++) {
+            int k = (((x + y) / 8) & 1) ? 6 : 0;
+            sBot[y * BW + x] = Rgb(16 + k, 22 + k + t / 16, 52 + k + t / 6);
+        }
+    }
+}
+
+// arcade trim: a neon frame just inside the edge, and the build number in the corner
+static void PaintBotFrame(void)
+{
+    for (int x = 4; x < BW - 4; x++) { sBot[4 * BW + x] = sBot[(PH - 5) * BW + x] = Rgb(70, 130, 240); sBot[5 * BW + x] = sBot[(PH - 6) * BW + x] = Rgb(230, 70, 60); }
+    for (int y = 4; y < PH - 4; y++) { sBot[y * BW + 4] = sBot[y * BW + BW - 5] = Rgb(70, 130, 240); sBot[y * BW + 5] = sBot[y * BW + BW - 6] = Rgb(230, 70, 60); }
+    char b[40] = "BUILD ";
+    int n = 6;
+    for (const char *p = PORT_BUILD_ID; *p && *p != '-' && n < 38; p++) b[n++] = *p >= 'a' && *p <= 'z' ? (char)(*p - 32) : *p;
+    b[n] = 0;
+    Text(sBot, BW, BW - 8 - n * 6, PH - 14, b, 1, Rgb(170, 190, 230));
+}
+
+// Bonus stages: the stage's name, the running score, balls and coins, the table's best, and the controls that matter.
+static unsigned sBonusShown[5];
+static void PaintBonusBottom(int bf)
+{
+    static const char *const names[8] = { "", "", "DUSCLOPS", "KECLEON", "KYOGRE", "GROUDON", "RAYQUAZA", "SPHEAL" };
+    int main = gPortLastMain ? 1 : 0;
+    const u16 white = Rgb(255, 255, 255), key = Rgb(255, 214, 120);
+    const u16 tint = main ? Rgb(130, 190, 255) : Rgb(255, 150, 130);
+    PaintBotBackdrop();
+    Text(sBot, BW, (BW - TextWidth("BONUS STAGE", 2)) / 2, 14, "BONUS STAGE", 2, tint);
+    Text(sBot, BW, (BW - TextWidth(names[bf], 3)) / 2, 32, names[bf], 3, white);
+    for (int x = 6; x < BW - 6; x++) {
+        sBot[58 * BW + x] = sBot[59 * BW + x] = Rgb(230, 70, 60);
+        sBot[61 * BW + x] = sBot[62 * BW + x] = Rgb(70, 130, 240);
+    }
+    char sc[32], bb[4], cc[12];
+    ScoreText(sc, sScoreHi, sScoreLo);
+    Number(bb, sLives < 0 ? 0 : (unsigned)sLives % 10);
+    Number(cc, sCoins < 0 ? 0 : (unsigned)sCoins % 1000);
+    Text(sBot, BW, (BW - TextWidth("SCORE", 1)) / 2, 72, "SCORE", 1, tint);
+    int vs = 3;
+    while (vs > 1 && TextWidth(sc, vs) > BW - 32) vs--;
+    Text(sBot, BW, (BW - TextWidth(sc, vs)) / 2, 84, sc, vs, white);
+    Text(sBot, BW, 80 - TextWidth("BALLS", 1) / 2, 116, "BALLS", 1, tint);
+    Text(sBot, BW, 80 - TextWidth(bb, 2) / 2, 128, bb, 2, white);
+    Text(sBot, BW, 240 - TextWidth("COINS", 1) / 2, 116, "COINS", 1, tint);
+    Text(sBot, BW, 240 - TextWidth(cc, 2) / 2, 128, cc, 2, white);
+    for (int x = 24; x < BW - 24; x++) sBot[150 * BW + x] = Rgb(70, 90, 150);
+    // the best score on the table this stage belongs to
+    unsigned rec[PORT_REC_N];
+    PortGameRecords(rec);
+    {
+        char best[32], who[8];
+        const unsigned *r = rec + main * PORT_REC_FIELD;
+        ScoreText(best, r[PORT_REC_HI], r[PORT_REC_LO]);
+        NameText(who, &r[PORT_REC_NAME]);
+        Text(sBot, BW, 24, 158, main ? "SAPPHIRE BEST" : "RUBY BEST", 1, tint);
+        Text(sBot, BW, 232 - TextWidth(best, 1), 158, best, 1, white);
+        Text(sBot, BW, 248, 158, who, 1, key);
+    }
+    static const char *const rows[][2] = {
+        { "L / R", "FLIPPERS" }, { "START", "PAUSE" }, { "HOME", "SAVES, PAUSES" },
+    };
+    for (int i = 0; i < 3; i++) {
+        int x = i & 1 ? 162 : 24, y = 176 + (i >> 1) * 11;
+        Text(sBot, BW, x, y, rows[i][0], 1, key);
+        Text(sBot, BW, x + (i & 1 ? 36 : 40), y, rows[i][1], 1, white);
+    }
+    PaintBotFrame();
+    sBonusShown[0] = sScoreLo; sBonusShown[1] = sScoreHi; sBonusShown[2] = (unsigned)sLives; sBonusShown[3] = (unsigned)sCoins;
+    sBonusShown[4] = (unsigned)bf;
+}
+
 static void PaintMenuPanels(int fill)
 {
     // top: the 240x160 picture sits at 1:1 in the middle (pixel for pixel, no scaling);
@@ -516,15 +600,10 @@ static void PaintMenuPanels(int fill)
         Text(sTop, TW, (TW - 15 * 12) / 2, 14, "POKEMON PINBALL", 2, Rgb(255, 255, 255));
         Text(sTop, TW, (TW - 17 * 6) / 2, 216, "RUBY AND SAPPHIRE", 1, Rgb(170, 190, 230));
     }
+    if (BonusField()) { PaintBonusBottom(BonusField()); return; }
     // bottom: our own information panel
-    for (int y = 0; y < PH; y++) {
-        int t = y * 255 / (PH - 1);
-        for (int x = 0; x < BW; x++) {
-            int k = (((x + y) / 8) & 1) ? 6 : 0;
-            sBot[y * BW + x] = Rgb(16 + k, 22 + k + t / 16, 52 + k + t / 6);
-        }
-    }
-    for (int x = 0; x < BW; x++) {     // one red and one blue rule under the title
+    PaintBotBackdrop();
+    for (int x = 6; x < BW - 6; x++) { // one red and one blue rule under the title, inside the neon frame
         sBot[58 * BW + x] = sBot[59 * BW + x] = Rgb(230, 70, 60);
         sBot[61 * BW + x] = sBot[62 * BW + x] = Rgb(70, 130, 240);
     }
@@ -578,20 +657,13 @@ static void PaintMenuPanels(int fill)
     Text(sBot, BW, 24, MENU_GPU_TOP + 16, "NEXT START:", 1, soft);
     Text(sBot, BW, 96, MENU_GPU_TOP + 16, GpuModeName(gPortGpuMode), 1, white);
     Text(sBot, BW, 204, MENU_GPU_TOP + 16, "TAP TO CHANGE", 1, key);
-    // arcade trim: a neon frame with a bulb at every corner and along the top and bottom edges
-    for (int x = 4; x < BW - 4; x++) { sBot[4 * BW + x] = sBot[(PH - 5) * BW + x] = Rgb(70, 130, 240); sBot[5 * BW + x] = sBot[(PH - 6) * BW + x] = Rgb(230, 70, 60); }
-    for (int y = 4; y < PH - 4; y++) { sBot[y * BW + 4] = sBot[y * BW + BW - 5] = Rgb(70, 130, 240); sBot[y * BW + 5] = sBot[y * BW + BW - 6] = Rgb(230, 70, 60); }
     Text(sBot, BW, (BW - 32 * 6) / 2, 210, "SELECT UP/DOWN SETS THE VIEW GAP", 1, soft);
-    char b[40] = "BUILD ";
-    int n = 6;
-    for (const char *p = PORT_BUILD_ID; *p && *p != '-' && n < 38; p++) b[n++] = *p >= 'a' && *p <= 'z' ? (char)(*p - 32) : *p;
-    b[n] = 0;
-    Text(sBot, BW, BW - 8 - n * 6, PH - 14, b, 1, soft);
+    PaintBotFrame();
 }
 
 int gPortGpuMode = '1', gPortGpuStarted = '1';
 int gPortGpuActiveMode = '?';
-int LayoutMenuActive(void) { return sMode == 0; }
+int LayoutMenuActive(void) { return sMode == 0 && !BonusField(); }
 void LayoutMenuRefresh(void) { if (sMode == 0) { PaintMenuPanels(1); sDirty = 2; } }
 
 // 240 source pixels to 360: every 2 become 3, the middle one blended.
@@ -609,6 +681,14 @@ void LayoutMenuFrame(const u16 *src)
         sMode = 0;
         sPaintedView = -1;             // the table panels are painted again when play resumes
         repaint = 1;
+    }
+    static int sKind = -1;
+    int bf = BonusField();
+    if (bf != sKind) { sKind = bf; repaint = 1; }
+    if (bf && !repaint && (sTick & 3) == 0 && (sBonusShown[0] != sScoreLo || sBonusShown[1] != sScoreHi
+               || sBonusShown[2] != (unsigned)sLives || sBonusShown[3] != (unsigned)sCoins)) {
+        PaintBonusBottom(bf);          // the running numbers: the bottom screen only, checked every fourth frame
+        sDirty = 2;
     }
     if (repaint || ++sTick % 30 == 0) {    // the records arrive with the save, and change after a game
         unsigned rec[PORT_REC_N];

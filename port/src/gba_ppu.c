@@ -1341,12 +1341,7 @@ void PpuRenderTall(u16 *dst, u16 *right, int depth)
     RefreshLayers();
     sStFrames++;
     sGpuFrameOk = 0;
-    { static unsigned lastBld[8]; unsigned cur[8]; static int logged; const int ln[8] = { 0, 10, 20, 40, 60, 90, 120, 150 };
-      for (int k = 0; k < 8; k++) cur[k] = *(const u16 *)(sLineRegs[ln[k]] + 0x50) | ((unsigned)*(const u16 *)(sLineRegs[ln[k]] + 0x52) << 16);
-      int diff = 0; for (int k = 1; k < 8; k++) if (cur[k] != cur[0]) diff = 1;
-      int chg = memcmp(cur, lastBld, sizeof cur) != 0; memcpy(lastBld, cur, sizeof cur);
-      if ((diff || chg) && logged < 60) { logged++; PlatLog("ppu: bld/alpha per line 0/10/20/40/60/90/120/150: %08x %08x %08x %08x %08x %08x %08x %08x frame %u", cur[0], cur[1], cur[2], cur[3], cur[4], cur[5], cur[6], cur[7], (unsigned)gPortFrame); } }
-    if (gPpuGpuCompose) { static int n; if (++n % 240 == 0) PlatLog("ppu: gpu-ineligible reasons %u %u %u %u %u %u %u", sWhy[1], sWhy[2], sWhy[3], sWhy[4], sWhy[5], sWhy[6], sWhy[7]); if (n % 240 == 0) PlatLog("ppu: ineligible sprite flags affine %u alpha %u 8bpp %u semi-overlap %u frames %u", sWhy[8], sWhy[9], sWhy[10], sWhy[11], (unsigned)gPortFrame); }
+    if (gPpuGpuCompose) { static int n; if (++n % 1800 == 0) PlatLog("ppu: gpu-ineligible reasons %u %u %u %u %u %u %u, sprites affine %u alpha %u 8bpp %u semi-overlap %u, frame %u", sWhy[1], sWhy[2], sWhy[3], sWhy[4], sWhy[5], sWhy[6], sWhy[7], sWhy[8], sWhy[9], sWhy[10], sWhy[11], (unsigned)gPortFrame); }
     if (gPpuGpuCompose && GpuEligible()) {
         GpuFill(depth, depth > 0 && right != NULL);
         sGpuFrameOk = 1;

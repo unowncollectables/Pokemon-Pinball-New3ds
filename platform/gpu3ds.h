@@ -18,5 +18,6 @@ void GpuPresentTall(const u16 *tall, const u16 *right);
 void GpuIdle(void);
 // clean = normal exit (removes the boot guard); 0 after a fatal error, so the next boot falls back to the CPU presenter.
 void GpuShutdown(int clean);
+void GpuSuspendNote(void);                      // HOME Menu / sleep: drop the boot guard once the GPU has proven itself
 
 #endif

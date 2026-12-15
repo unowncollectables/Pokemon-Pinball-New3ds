@@ -76,7 +76,9 @@ it gives up after 3 restarts in 10 seconds). `log.txt` gets an `audio: bad track
 broken track's bytes once per session, and `audio: restarted music`.
 
 The menu's bottom screen shows each table's best score and its name, the Pokédex (caught, list length,
-seen) and the controls. In the 1:1 table view the right-hand panel shows the current table's best score,
+seen) and the controls. During a bonus stage the bottom screen shows that stage instead: its name, the running
+score, balls and coins, the best score of the table it belongs to, and the controls (the settings buttons are not
+touchable there, so a stray tap cannot change them mid-stage). In the 1:1 table view the right-hand panel shows the current table's best score,
 who holds it, and the Pokédex counts. Test switches for the headless build: `PORT_TEST_SUSPEND=<frame>`
 acts as a visit to the HOME Menu at that frame, `PORT_TEST_BREAKBGM=<frame>` breaks the music's tracks;
 `scripts/check_gameplay.py` uses both.
@@ -91,7 +93,8 @@ and `platform/gpu3ds.c` uploads them as textures and draws a few textured rectan
 (vertex shader `platform/shaders/blit.v.pica`, assembled by `picasso` at build time and embedded).
 The zoom, the camera and the margin art stay in `layout.c`. If citro3d cannot start the port falls
 back to the CPU presenter in `platform/ctr.c`; to force that, put a `0` in `sdmc:/3ds/pinball-rs/gpu.cfg`.
-A boot guard (`gpu.pending`, removed after 600 good GPU frames or on a clean exit) means a GPU path that hangs or
+A boot guard (`gpu.pending`, removed after 600 good GPU frames, on a clean exit, or on a trip to the HOME Menu or sleep
+after at least 60 good frames) means a GPU path that hangs or
 crashes on a console cannot lock the game out: the next boot logs `gpu: SAFE BOOT` and uses the CPU presenter once.
 `log.txt` shows `gpu: citro3d presenter ready` (or why not) and a `gpu` column in the perf lines.
 

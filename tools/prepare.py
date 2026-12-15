@@ -309,9 +309,9 @@ void PortOamYSub(void *o, int v);
     }
 #endif
 """)
-    rsub(p("src/main.c"), r"\A", "void PortOamCopy(void);\nvoid PortUpdateTall(int on, int field, int ballY);\nvoid LayoutStats(unsigned lo, unsigned hi, int lives, int coins);\n")
+    rsub(p("src/main.c"), r"\A", "void PortOamCopy(void);\nvoid PortUpdateTall(int on, int field, int ballY);\nextern int gPortGameState;\nvoid LayoutStats(unsigned lo, unsigned hi, int lives, int coins);\n")
     rsub(p("src/main.c"), r"^(\s*)gMainFuncs\[gMain.mainState\]\(\);",
-         r"\1PortUpdateTall((gMain.mainState == STATE_GAME_MAIN || gMain.mainState == STATE_GAME_IDLE) && gMain.selectedField <= FIELD_SAPPHIRE, gMain.selectedField, ((gMain.mainState == STATE_GAME_MAIN || gMain.mainState == STATE_GAME_IDLE) && gCurrentPinballGame && gCurrentPinballGame->ball) ? gCurrentPinballGame->ball->positionQ0.y : -1);\n\1if ((gMain.mainState == STATE_GAME_MAIN || gMain.mainState == STATE_GAME_IDLE) && gCurrentPinballGame) LayoutStats(gCurrentPinballGame->scoreLo, gCurrentPinballGame->scoreHi, gCurrentPinballGame->numLives, gCurrentPinballGame->coins);\n\1gMainFuncs[gMain.mainState]();")
+         r"\1gPortGameState = gMain.mainState;\n\1PortUpdateTall((gMain.mainState == STATE_GAME_MAIN || gMain.mainState == STATE_GAME_IDLE) && gMain.selectedField <= FIELD_SAPPHIRE, gMain.selectedField, ((gMain.mainState == STATE_GAME_MAIN || gMain.mainState == STATE_GAME_IDLE) && gCurrentPinballGame && gCurrentPinballGame->ball) ? gCurrentPinballGame->ball->positionQ0.y : -1);\n\1if ((gMain.mainState == STATE_GAME_MAIN || gMain.mainState == STATE_GAME_IDLE) && gCurrentPinballGame) LayoutStats(gCurrentPinballGame->scoreLo, gCurrentPinballGame->scoreHi, gCurrentPinballGame->numLives, gCurrentPinballGame->coins);\n\1gMainFuncs[gMain.mainState]();")
 
 
 def main():
