@@ -55,7 +55,7 @@ On the Ruby and Sapphire tables the whole board is drawn 1:1 across both
 screens: the top half on the upper screen, the lower half (flippers) on the
 touch screen. Layout and physics are unchanged; `tools/prepare.py` only moves
 where the game places things on screen and keeps every object active.
-Both screens are filled: our own code-drawn panels (Ruby red, Sapphire blue) sit beside the table. Move the 3D slider for stereo depth: the board, the overlay layers and the sprites sit at different depths on the top screen (slider at zero is the flat picture). Press Y to switch to a zoomed 4:3 view that follows the ball; the choice is saved. The following view is smoothed and its window only moves when the ball leaves the middle band. Menus and bonus stages are scaled by 1.5 to fill the top screen's height, with our own controls panel on the bottom screen. The bonus stages keep the original single-screen view. Test switches for the
+Both screens are filled: our own code-drawn panels (Ruby red, Sapphire blue) sit beside the table. In the whole-table view the panels on both screens have a chrome rail, a neon tube and a column of bulbs that chase up the cabinet and blink together for a second when a ball is lost or won; in the following view the readout sits in small display windows set into the margins. All of our own lettering is smoothed at 2x and 3x (the inside corners of diagonal strokes are filled in) and casts a soft shadow, and the big numbers fade from white into the table's colour. Move the 3D slider for stereo depth: the board, the overlay layers and the sprites sit at different depths on the top screen (slider at zero is the flat picture). Press Y to switch to a zoomed 4:3 view that follows the ball; the choice is saved. The following view is smoothed and its window only moves when the ball leaves the middle band. Menus and bonus stages are scaled by 1.5 to fill the top screen's height, with our own controls panel on the bottom screen. The bonus stages keep the original single-screen view. Test switches for the
 headless build: `PORT_NOTALL=1` draws the original 240x160 picture,
 `PORT_DEPTH=0..256` simulates the 3D slider (the right eye is dumped as `_topR.ppm`), `PORT_VIEW=1` and `PORT_LAYOUTDUMP=1` dump the two panel images, `PORT_NOTHREAD=1` draws on one thread, `PORT_NOCACHE=1` skips the background layer cache.
 
@@ -75,11 +75,11 @@ that was the music, the same song starts again from its beginning (at most once 
 it gives up after 3 restarts in 10 seconds). `log.txt` gets an `audio: bad track pointer` line, the
 broken track's bytes once per session, and `audio: restarted music`.
 
-The menu's bottom screen shows each table's best score and its name, the Pokédex (caught, list length,
-seen) and the controls. During a bonus stage the bottom screen shows that stage instead: its name, the running
+The menu's bottom screen shows each table's best score and its name (each beside a small ruby or sapphire), the Pokédex (caught, list length,
+seen, with a bar: caught filled in, seen shown dimmer) and the controls. During a bonus stage the bottom screen shows that stage instead: its name, the running
 score, balls and coins, the best score of the table it belongs to, and the controls (the settings buttons are not
 touchable there, so a stray tap cannot change them mid-stage). In the 1:1 table view the right-hand panel shows the current table's best score,
-who holds it, and the Pokédex counts. Test switches for the headless build: `PORT_TEST_SUSPEND=<frame>`
+who holds it, and the Pokédex counts with the same bar. Test switches for the headless build: `PORT_TEST_SUSPEND=<frame>`
 acts as a visit to the HOME Menu at that frame, `PORT_TEST_BREAKBGM=<frame>` breaks the music's tracks;
 `scripts/check_gameplay.py` uses both.
 
