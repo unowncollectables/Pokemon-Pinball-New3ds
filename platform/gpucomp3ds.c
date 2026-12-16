@@ -48,7 +48,9 @@ typedef struct { C3D_Tex *tex; int first, count; int mode; } Op;
 static float sZ = 0.5f;
 
 static int sReady, sUProj;
-static C3D_Tex sLayerTex[3], sBandTex, sAtlas, sRtTexL, sRtTexR, sBackTex, sSprTex, sFadeTex, sSheetTex;
+static C3D_Tex sLayerTex[3], sBandTex, sAtlas, sRtTexL, sRtTexR, sBackTex, sSprTex, sFadeTex, sSheetTex, sApronTex;
+static u16 *sStageApron;                 // the apron under the table (rows APRON_Y-479), staged for upload
+static const u16 *sApronSrc;             // the picture it holds now
 static int sFadeKind;                    // what sFadeTex holds: 0 nothing yet, 1 white, 2 black
 static C3D_RenderTarget *sRtS;           // the sprite buffer: one priority level of sprites, RGBA, for levels that hold semi sprites
 static int sBackKnown; static u16 sBackCol;
@@ -109,6 +111,10 @@ static int GpucInitAll(int uProj)
     C3D_TexSetFilter(&sSheetTex, GPU_NEAREST, GPU_NEAREST); C3D_TexSetWrap(&sSheetTex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
     memset(sSheetTex.data, 0, GPU_SHEET * GPU_SHEET * 2); GSPGPU_FlushDataCache(sSheetTex.data, GPU_SHEET * GPU_SHEET * 2);
     if (!C3D_TexInit(&sFadeTex, 8, 8, GPU_RGBA5551)) { PlatLog("gpuc: fade texture failed"); return 0; }
+    sStageApron = linearAlloc(256 * APRON_H * 2);
+    if (!sStageApron || !C3D_TexInit(&sApronTex, 256, APRON_H, GPU_RGBA5551)) { PlatLog("gpuc: apron texture failed"); return 0; }
+    memset(sStageApron, 0, 256 * APRON_H * 2);
+    C3D_TexSetFilter(&sApronTex, GPU_NEAREST, GPU_NEAREST); C3D_TexSetWrap(&sApronTex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
     C3D_TexSetFilter(&sFadeTex, GPU_NEAREST, GPU_NEAREST); C3D_TexSetWrap(&sFadeTex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
     C3D_TexSetFilter(&sBackTex, GPU_NEAREST, GPU_NEAREST); C3D_TexSetWrap(&sBackTex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
     C3D_TexSetFilter(&sBandTex, GPU_NEAREST, GPU_NEAREST); C3D_TexSetWrap(&sBandTex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
@@ -277,7 +283,11 @@ static void PushOp(Op *ops, int *n, C3D_Tex *tex, int first)
 static void Pass(const PpuGpuFrame *f, const int *dx, int rlo, int rhi, Op *ops, int *nops)
 {
     *nops = 0;
-    { int first = sNv; Rect(0, (float)rlo, 240, (float)rhi, 0.5f, 0.5f, 0.5f, 0.5f, (float)rlo, (float)rhi); PushOp(ops, nops, &sBackTex, first); }   // the backdrop colour
+    {   // the backdrop colour, and under the table the apron in its place
+        int ar = f->apron && sApronSrc ? APRON_Y : TALL_H;
+        int first = sNv; Rect(0, (float)rlo, 240, (float)(rhi < ar ? rhi : ar), 0.5f, 0.5f, 0.5f, 0.5f, (float)rlo, (float)rhi); PushOp(ops, nops, &sBackTex, first);
+        if (rhi > ar) { first = sNv; Rect(0, APRON_Y, 240, TALL_H, 0, 0, 240.0f / 256, 1, (float)rlo, (float)rhi); PushOp(ops, nops, &sApronTex, first); }
+    }
     for (int p = 3; p >= 0; p--) {
         for (int n = 3; n >= 1; n--) {
             if (!f->bgOn[n] || f->bgPrio[n] != p || sDbg == (char)('1' + n) || sDbg == '8') continue;   // dbg 2/3/4: leave out BG1/BG2/BG3
@@ -423,6 +433,11 @@ int GpucCompose(const PpuGpuFrame *f)
         GSPGPU_FlushDataCache(sBackTex.data, 128);
         sBackCol = f->back; sBackKnown = 1;
     }
+    if (f->apron && f->apron != sApronSrc) {
+        for (int y = 0; y < APRON_H; y++) for (int x = 0; x < GBA_W; x++) sStageApron[y * 256 + x] = To5551(f->apron[y * GBA_W + x]);
+        UploadRows(&sApronTex, sStageApron, 256, APRON_H, 0, APRON_H);
+        sApronSrc = f->apron;
+    }
     if (f->fade && sFadeKind != f->fade) {
         u16 v = f->fade == 1 ? 0xFFFF : 0x0001;
         for (int i = 0; i < 64; i++) ((u16 *)sFadeTex.data)[i] = v;
@@ -546,7 +561,9 @@ static void GpucFree(void)
     if (sRtS) C3D_RenderTargetDelete(sRtS);
     sRtL = sRtR = sRtS = NULL;
     TexFree(&sRtTexL); TexFree(&sRtTexR); TexFree(&sSprTex); TexFree(&sAtlas); TexFree(&sBandTex);
-    TexFree(&sBackTex); TexFree(&sFadeTex); TexFree(&sSheetTex);
+    TexFree(&sBackTex); TexFree(&sFadeTex); TexFree(&sSheetTex); TexFree(&sApronTex);
+    if (sStageApron) linearFree(sStageApron);
+    sStageApron = NULL; sApronSrc = NULL;
     for (int i = 0; i < 3; i++) { TexFree(&sLayerTex[i]); if (sStageLayer[i]) linearFree(sStageLayer[i]); sStageLayer[i] = NULL; }
     if (sStageBand) linearFree(sStageBand);
     if (sVb) linearFree(sVb);

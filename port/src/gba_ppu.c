@@ -1052,6 +1052,7 @@ INL void PaintRowT(Ctx *c, int R, int dispcnt, int track)
     }
 }
 
+static const u16 *sApronRows;           // the apron picture (layout.c) for the rows under the table, this frame
 static void ComposeRowT(int R, u16 *dst)
 {
     sIo = sLineRegs[R >= sUi0 && R < sUi0 + GBA_H ? R - sUi0 : 0];
@@ -1069,10 +1070,12 @@ static void ComposeRowT(int R, u16 *dst)
     int fade = (effect & 2) && tgt1 == 0x3F;
 
     u16 plain[GBA_W + 16];
+    const u16 *apron = sApronRows && R >= APRON_Y ? sApronRows + (R - APRON_Y) * GBA_W : NULL;   // our art is the backdrop under the table
     if (!blends) {
         c->lb = plain;
         u32 b2 = back * 0x10001u;
         for (int i = 0; i < (GBA_W + 16) / 2; i++) ((u32 *)plain)[i] = b2;
+        if (apron) memcpy(plain + 8, apron, GBA_W * 2);
         PaintRowT(c, R, dispcnt, 0);
         u16 *lb = plain + 8;
         if (fade) {
@@ -1099,6 +1102,7 @@ static void ComposeRowT(int R, u16 *dst)
     __atomic_fetch_add(&sStSlow, 1, __ATOMIC_RELAXED);
     sStBld = bld; sStDisp = dispcnt;
     for (int i = 0; i < GBA_W + 16; i++) { c->topC[i] = back; c->topL[i] = LY_BD; c->botL[i] = LY_NONE; }
+    if (apron) memcpy(c->topC + 8, apron, GBA_W * 2);
     PaintRowT(c, R, dispcnt, 1);
     int eva = R16(0x52) & 0x1F, evb = (R16(0x52) >> 8) & 0x1F, evy = R16(0x54) & 0x1F;
     if (eva > 16) eva = 16;
@@ -1322,6 +1326,7 @@ static void GpuFill(int depth, int stereo)
     { u16 bld = R16(0x50); int effect = (bld >> 6) & 3, evy = R16(0x54) & 0x1F; if (evy > 16) evy = 16;
       f->fade = effect >= 2 && evy ? effect - 1 : 0; f->evy = evy; }
     f->bandChanged = 0;
+    f->apron = sApronRows;
     if (f->bgOn[0]) RenderBand();
     sIo = gGbaIo;
 }
@@ -1331,6 +1336,7 @@ void PpuRenderTall(u16 *dst, u16 *right, int depth)
 {
     sIo = gGbaIo;
     sUi0 = LayoutCamera();
+    sApronRows = LayoutApron();
     static int palOk;
     if (!palOk || memcmp(sPalShadow, gGbaPltt, sizeof sPalShadow)) {
         UpdatePal565();

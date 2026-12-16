@@ -216,6 +216,29 @@ static void Run(const Draw *d, int n)
     }
 }
 
+// The presenter's own drawing state: the texture as it is, written over what is there.
+static void PlainState(void)
+{
+    C3D_TexEnv *env = C3D_GetTexEnv(0);
+    C3D_TexEnvInit(env);
+    C3D_TexEnvSrc(env, C3D_Both, GPU_TEXTURE0, 0, 0);
+    C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+}
+
+// Darkens what was drawn on the current target: the six vertices at `first` in black, level / 16 opaque.
+static void Dim(int first, int level)
+{
+    C3D_TexEnv *env = C3D_GetTexEnv(0);
+    C3D_TexEnvInit(env);
+    C3D_TexEnvSrc(env, C3D_Both, GPU_CONSTANT, 0, 0);
+    C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
+    C3D_TexEnvColor(env, (u32)(level >= 16 ? 255 : level * 16) << 24);      // 0xAABBGGRR: black
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_ZERO, GPU_ONE);
+    C3D_DrawArrays(GPU_TRIANGLES, first, 6);
+    PlainState();
+}
+
 void GpuPresentTall(const u16 *tall, const u16 *right)
 {
     u32 t0 = PlatTicksUs();
@@ -317,19 +340,26 @@ void GpuPresentTall(const u16 *tall, const u16 *right)
             }
         }
     }
+    // switching views: a black rectangle over each screen, as opaque as the fade is far along (layout.c)
+    const int fade = LayoutFade();
+    const int dimTop = sNV;
+    if (fade) { Quad(0, 0, 400, 240, 0, 0, 0, 0); Quad(0, 0, 320, 240, 0, 0, 0, 0); }
     GSPGPU_FlushDataCache(sVtx, (u32)(sNV * (int)sizeof(Vtx)));
 
     C3D_FrameDrawOn(sTopL);
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, sUProj, &sProjTop);
     Run(top, nt);
+    if (fade) Dim(dimTop, fade);
     if (right) {
         C3D_FrameDrawOn(sTopR);
         C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, sUProj, &sProjTop);
         Run(topR, ntr);
+        if (fade) Dim(dimTop, fade);
     }
     C3D_FrameDrawOn(sBot);
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, sUProj, &sProjBot);
     Run(bot, nb);
+    if (fade) Dim(dimTop + 6, fade);
     // Tearing fix (learned on hardware by the SoulSilver port): citro3d asks for the screen swap of the previous frame at the
     // first vblank after its transfer and the display takes it one vblank later. A new transfer in that window would write the
     // buffer that is still being scanned out (new rows at the top, old ones below). Wait until the previous present was taken.

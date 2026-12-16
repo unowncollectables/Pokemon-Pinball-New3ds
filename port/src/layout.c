@@ -225,18 +225,43 @@ static void Strip(u16 *img, int w, int x0, int sw, int inner, int field, int nar
 }
 
 // The bulbs. In the whole-table view they chase: two lit bulbs climb each column, one step every BULB_STEP frames,
-// and all of them blink together for a second when a ball is lost or won (see AnimateBulbs).
+// and all of them blink together for a second when a ball is lost or won (see AnimateBulbs). The game's big moments
+// get shows of their own: a catch sends gold light running down both screens, an evolution runs a rainbow through every
+// bulb, and coming back from a bonus stage the two sides blink in turn.
 #define BULB_STEP 10
-static int sBulbPhase, sBulbFlash;
+#define BULBS_TOP 13                     // bulbs in a top column (the first ones are left out under the wordmark)
+enum { FX_NONE, FX_CATCH, FX_EVO, FX_BONUS };
+static int sBulbPhase, sBulbFlash, sFx, sFxStep;
+static void BulbLook(int k, int inner, int *lit, int *ar, int *ag, int *ab)
+{
+    static const u8 rainbow[6][3] = { {255, 60, 60}, {255, 150, 40}, {255, 230, 60}, {80, 230, 90}, {70, 150, 255}, {190, 90, 255} };
+    switch (sFx) {
+    case FX_CATCH:                       // gold, running down: k counts down both screens
+        *lit = ((k - sFxStep) % 6 + 6) % 6 < 2;
+        *ar = 255; *ag = 200; *ab = 70;
+        return;
+    case FX_EVO: {                       // every bulb lit, the colours of the rainbow flowing down
+        const u8 *c = rainbow[((k - sFxStep) % 6 + 6) % 6];
+        *lit = 1; *ar = c[0]; *ag = c[1]; *ab = c[2];
+        return;
+    }
+    case FX_BONUS:                       // the sides take turns, white
+        *lit = (sFxStep & 1) == inner;
+        *ar = *ag = *ab = 235;
+        return;
+    }
+    *lit = sBulbFlash ? sBulbFlash & 1 : ((k + sBulbPhase) & 3) < 2;
+}
+
 static void Bulbs(u16 *img, int w, int x0, int sw, int inner, int field, int top)
 {
     const int ruby = field == 0;
-    const int ar = ruby ? 255 : 90, ag = ruby ? 70 : 170, ab = ruby ? 60 : 255;
     int bd = sw - 8;                     // against the screen edge, clear of the readout
     int bx = inner ? x0 + sw - 1 - bd : x0 + bd;
     for (int cy = 14, k = 0; cy < PH - 8; cy += 18, k++) {
         if (top && cy < 50) continue;    // the top screen's wordmark sits there
-        int lit = sBulbFlash ? sBulbFlash & 1 : ((k + sBulbPhase) & 3) < 2;
+        int lit, ar = ruby ? 255 : 90, ag = ruby ? 70 : 170, ab = ruby ? 60 : 255;
+        BulbLook(top ? k : k + BULBS_TOP, inner, &lit, &ar, &ag, &ab);
         for (int dy = -4; dy <= 4; dy++)
             for (int dx = -4; dx <= 4; dx++) {
                 int q = dx * dx + dy * dy;
@@ -273,6 +298,9 @@ static void Window(u16 *img, int w, int x0, int y0, int ww, int wh, int field)
         }
 }
 
+#define DMD_X 14                       // the whole-table view's score display (frame included), in the left top strip
+#define DMD_Y 67
+static void DmdScore(u16 *img, int w, int x0, int y0, int cols, int rows, unsigned hi, unsigned lo, int perGroup);
 static void Paint(void)
 {
     int tx, tw, bx, bw;
@@ -284,6 +312,7 @@ static void Paint(void)
         Strip(sBot, BW, 0, bx, 1, gPortField, 0, 0);
         Strip(sBot, BW, bx + bw, BW - bx - bw, 0, gPortField, 0, 0);
     }
+    if (!gPortView) Window(sTop, TW, DMD_X, DMD_Y, 53, 29, gPortField);   // the whole-table view's score display
     if (gPortView) {                   // the following view's readout sits in display windows: balls and coins left, the score right
         Window(sTop, TW, 2, 59, tx - 10, 28, gPortField);
         Window(sTop, TW, 2, 105, tx - 10, 28, gPortField);
@@ -354,6 +383,177 @@ static void Gem(u16 *img, int w, int cx, int cy, int field)
         }
 }
 
+// ---- the apron: our own art in the empty band under the table --------------------------------------------------------
+// The table's art ends at row 447; below it the game shows only its backdrop colour (a flat gray or white band). There
+// sits a cabinet apron, as on a real machine: the drain lane runs on into a dark outhole between the two lane rails, and
+// the rest is a dark plate in the table's colour, with a chrome lip along the top and an inset plaque on each side with
+// the table's name and PINBALL. The picture is the backdrop of those rows: sprites still draw over it, and the game's
+// fades darken it with everything else. The table above row 448 is not touched.
+static u16 sApron[2][GBA_W * APRON_H];
+static int sApronMade[2];
+
+static void Plaque(u16 *a, int x0, int x1, int field)
+{
+    const int ruby = field == 0;
+    for (int y = 7; y < 27; y++)
+        for (int x = x0; x < x1; x++) {
+            u16 c;
+            if (y == 7 || x == x0) c = Rgb(12, 10, 16);                                  // shaded edge (set into the plate)
+            else if (y == 26 || x == x1 - 1) c = Rgb(130, 136, 150);                     // lit edge
+            else {
+                int t = (y - 8) * 255 / 17;
+                c = ruby ? Rgb(64 - t * 20 / 255, 14, 24 - t * 6 / 255) : Rgb(12, 30 - t * 8 / 255, 80 - t * 24 / 255);
+            }
+            a[y * GBA_W + x] = c;
+        }
+    // a chrome screw in each corner
+    const int sx[2] = { x0 + 3, x1 - 4 }, sy[2] = { 10, 23 };
+    for (int i = 0; i < 4; i++) {
+        int x = sx[i & 1], y = sy[i >> 1];
+        a[y * GBA_W + x] = Rgb(235, 238, 245); a[y * GBA_W + x + 1] = Rgb(150, 156, 170);
+        a[(y + 1) * GBA_W + x] = Rgb(150, 156, 170); a[(y + 1) * GBA_W + x + 1] = Rgb(60, 64, 78);
+    }
+}
+
+static void MakeApron(u16 *a, int field)
+{
+    const int ruby = field == 0;
+    // the lane and its rails where they leave the table (row 447): see the table art
+    const int m0 = ruby ? 86 : 82, m1 = ruby ? 130 : 126;          // the lane, edges included
+    const int r0 = ruby ? 81 : 77, r1 = ruby ? 132 : 128;          // first column of the left and the right rail (3 wide)
+    for (int y = 0; y < APRON_H; y++) {
+        int t = y * 255 / (APRON_H - 1);
+        int pr = ruby ? 56 - t * 24 / 255 : 8 + t * 2 / 255;
+        int pg = ruby ? 10 + t * 2 / 255 : 26 - t * 10 / 255;
+        int pb = ruby ? 20 - t * 4 / 255 : 70 - t * 26 / 255;
+        for (int x = 0; x < GBA_W; x++) {
+            int r, g, b;
+            if (x >= m0 && x < m1) {                                     // the outhole: the lane drops away into the dark
+                int k = y < 8 ? (8 - y) * 32 : 0;                        // the lane's colour, fading over the first rows
+                int edge = x < m0 + 2 || x >= m1 - 2;
+                r = 10 + (255 - 10) * k / 256; g = 8 + (223 - 8) * k / 256; b = 12 + (173 - 12) * k / 256;
+                if (edge) { r = r * 3 / 4; g = g * 3 / 4; b = b * 3 / 4; }
+            } else if ((x >= r0 && x < r0 + 3) || (x >= r1 && x < r1 + 3)) {   // the rails run on as chrome posts
+                int c = x == r0 || x == r1 ? 235 : x == r0 + 1 || x == r1 + 1 ? 190 : 120;
+                if (y > 20) c = c * (APRON_H + 4 - y) / 15;
+                r = c; g = c; b = c + 10;
+            } else {
+                r = pr; g = pg; b = pb;
+                if (((x * 3 + y) % 8) == 0) { r += 5; g += 5; b += 5; }  // the same fine grain as the side panels
+                if (y == 0) { r = 235; g = 238; b = 245; }               // chrome lip: highlight,
+                else if (y == 1) { r = 150; g = 156; b = 170; }          // body,
+                else if (y == 2) { r = 60; g = 64; b = 78; }             // shadow
+            }
+            a[y * GBA_W + x] = Rgb(r > 255 ? 255 : r, g > 255 ? 255 : g, b > 255 ? 255 : b);
+        }
+    }
+    // the plaques: the table's name on the left one, PINBALL on the right one, each with a gem toward the outer side
+    const int lx0 = 6, lx1 = r0 - 5, rx0 = r1 + 8, rx1 = GBA_W - 6;
+    Plaque(a, lx0, lx1, field);
+    Plaque(a, rx0, rx1, field);
+    const char *name = ruby ? "RUBY" : "SAPPHIRE";
+    const u16 tint = ruby ? Rgb(255, 214, 190) : Rgb(205, 232, 255), gold = Rgb(255, 214, 120);
+    int lw = TextWidth(name, 1), rw = TextWidth("PINBALL", 1);
+    int lt = lx0 + 14 + (lx1 - lx0 - 14 - lw) / 2, rt = rx0 + (rx1 - rx0 - 14 - rw) / 2;
+    Gem(a, GBA_W, lx0 + 9, 16, field);
+    Gem(a, GBA_W, rx1 - 10, 16, field);
+    TextG(a, GBA_W, lt, 13, name, 1, tint, tint);
+    TextG(a, GBA_W, rt, 13, "PINBALL", 1, gold, gold);
+}
+
+const u16 *LayoutApron(void)
+{
+    int f = gPortField ? 1 : 0;
+    if (!sApronMade[f]) { MakeApron(sApron[f], f); sApronMade[f] = 1; }
+    return sApron[f];
+}
+
+// ---- the score as an arcade dot-matrix display ----------------------------------------------------------------------
+// Orange dots on a two-pixel grid, the unlit ones faintly visible, lit neighbours joined by a dimmer glow, like the plasma
+// displays of real tables. Digits use a 3x5 dot font; a short score uses the 5x7 letters instead.
+#define DMD_MAXC 32
+#define DMD_MAXR 24
+static const u8 sDigit35[10][5] = {
+    {7, 5, 5, 5, 7}, {2, 6, 2, 2, 7}, {7, 1, 7, 4, 7}, {7, 1, 3, 1, 7}, {5, 5, 7, 1, 1},
+    {7, 4, 7, 1, 7}, {7, 4, 7, 5, 7}, {7, 1, 2, 2, 2}, {7, 5, 7, 5, 7}, {7, 5, 7, 1, 7},
+};
+
+static int DmdWidth(const char *s, int big)
+{
+    int w = 0;
+    for (; *s; s++) w += *s == ',' ? 2 : big ? 6 : 4;
+    return w ? w - 1 : 0;
+}
+
+// Sets the dots of s with its top left dot at (x, y).
+static void DmdText(u8 d[DMD_MAXR][DMD_MAXC], int x, int y, const char *s, int big)
+{
+    for (; *s; x += *s == ',' ? 2 : big ? 6 : 4, s++) {
+        for (int r = 0; r < (big ? 7 : 5); r++)
+            for (int c = 0; c < (big ? 5 : 3); c++) {
+                int on;
+                if (*s == ',') on = c == 0 && (big ? r >= 5 : r == 4);
+                else if (big) on = GlyphBit(Glyph(*s), r, c);
+                else on = *s >= '0' && *s <= '9' && (sDigit35[*s - '0'][r] & (4 >> c));
+                int yy = y + r, xx = x + c;
+                if (on && yy >= 0 && yy < DMD_MAXR && xx >= 0 && xx < DMD_MAXC) d[yy][xx] = 1;
+            }
+    }
+}
+
+// Draws a cols x rows dot display with its first dot at (x0, y0): each dot one pixel, two pixels apart.
+static void DmdDraw(u16 *img, int w, int x0, int y0, int cols, int rows, u8 d[DMD_MAXR][DMD_MAXC])
+{
+    const u16 lit = Rgb(255, 168, 60), glow = Rgb(196, 96, 24), glow2 = Rgb(120, 56, 14), off = Rgb(66, 26, 10), gap = Rgb(16, 7, 5);
+    for (int py = 0; py < rows * 2 - 1; py++)
+        for (int px = 0; px < cols * 2 - 1; px++) {
+            int r = py >> 1, c = px >> 1;
+            u16 col;
+            if (!(py & 1) && !(px & 1)) col = d[r][c] ? lit : off;
+            else if (!(py & 1)) col = d[r][c] && d[r][c + 1] ? glow : gap;                  // between two dots of a row
+            else if (!(px & 1)) col = d[r][c] && d[r + 1][c] ? glow : gap;                  // between two dots of a column
+            else col = d[r][c] + d[r][c + 1] + d[r + 1][c] + d[r + 1][c + 1] >= 3 ? glow2 : gap;   // the corner between four
+            img[(y0 + py) * w + x0 + px] = col;
+        }
+}
+
+// The score in a display of cols x rows dots: on one line when it fits, else split after the millions, right-aligned
+// like an odometer; in the narrow display of the following view (lines = 1) one group of three digits to a line.
+static void DmdScore(u16 *img, int w, int x0, int y0, int cols, int rows, unsigned hi, unsigned lo, int perGroup)
+{
+    u8 d[DMD_MAXR][DMD_MAXC];
+    memset(d, 0, sizeof d);
+    char s[32], digits[24];
+    ScoreText(s, hi, lo);
+    int n = 0;
+    for (const char *p = s; *p; p++) if (*p != ',') digits[n++] = *p;
+    digits[n] = 0;
+    char line[4][16];
+    int nl = 0;
+    if (perGroup) {                                         // groups of three, the leading group first
+        int groups = (n + 2) / 3, first = n - (groups - 1) * 3, pos = 0;
+        if (groups > 4) groups = 4;
+        for (int g = 0; g < groups; g++) { int k = g ? 3 : first; memcpy(line[nl], digits + pos, k); line[nl++][k] = 0; pos += k; }
+    } else if (DmdWidth(s, 0) <= cols) {
+        strcpy(line[nl++], s);
+    } else {                                                // the last six digits below, the rest above
+        int split = (int)strlen(s) - 8;                     // ",ddd,ddd" at the end
+        memcpy(line[0], s, split); line[0][split] = 0;      // without its trailing comma
+        strcpy(line[1], s + split + 1);
+        nl = 2;
+    }
+    int big = nl == 1 && DmdWidth(line[0], 1) <= cols && rows >= 7;
+    int lh = big ? 7 : 5, gapRows = perGroup ? 1 : 2;
+    int total = nl * lh + (nl - 1) * gapRows, y = (rows - total) / 2, maxw = 0;
+    for (int i = 0; i < nl; i++) if (DmdWidth(line[i], big) > maxw) maxw = DmdWidth(line[i], big);
+    for (int i = 0; i < nl; i++, y += lh + gapRows) {
+        int lw = DmdWidth(line[i], big);
+        int x = perGroup || nl == 1 ? (cols - lw) / 2 : (cols - maxw) / 2 + maxw - lw;
+        DmdText(d, x, y, line[i], big);
+    }
+    DmdDraw(img, w, x0, y0, cols, rows, d);
+}
+
 static void StatText(const char *label, const char *val, int y, int sw, int field, int x0)
 {
     StatTextFit(label, val, y, sw, field, x0, 10);
@@ -379,7 +579,11 @@ static void DrawStats(int tx)
     Number(bb, sLives < 0 ? 0 : (unsigned)sLives % 10);
     Number(cc, sCoins < 0 ? 0 : (unsigned)sCoins % 1000);
     if (!gPortView) {
-        StatText("SCORE", b, 56, tx, gPortField, 0);
+        {   // the score: its label, and the dot-matrix display that Paint set into the panel
+            u16 lc = gPortField == 0 ? Rgb(255, 190, 160) : Rgb(170, 215, 255);
+            Text(sTop, TW, (tx - TextWidth("SCORE", 1)) / 2, 56, "SCORE", 1, lc);
+            DmdScore(sTop, TW, DMD_X + 1, DMD_Y + 1, 26, 14, sScoreHi, sScoreLo, 0);
+        }
         StatText("BALLS", bb, 108, tx, gPortField, 0);
         StatText("COINS", cc, 160, tx, gPortField, 0);
         // right strip: this table's best score and who holds it, and the Pokedex
@@ -408,16 +612,7 @@ static void DrawStats(int tx)
         u16 lc = gPortField == 0 ? Rgb(255, 190, 160) : Rgb(170, 215, 255);
         int rx = TW - tx + 8, rw = tx - 9;
         Text(sTop, TW, rx + (rw - TextWidth("SCORE", 1)) / 2, 50, "SCORE", 1, lc);
-        char d[24];                                         // digits only, in groups of three on their own rows
-        int n = 0;
-        for (const char *p = b; *p; p++) if (*p != ',') d[n++] = *p;
-        int groups = (n + 2) / 3, first = n - (groups - 1) * 3;   // digits in the leading group
-        int pos = 0;
-        for (int g = 0; g < groups; g++) {
-            char t[4]; int k = g ? 3 : first;
-            memcpy(t, d + pos, k); t[k] = 0; pos += k;
-            Text(sTop, TW, rx + (rw - TextWidth(t, 1)) / 2, 59 + (48 - (groups * 10 - 3)) / 2 + g * 10, t, 1, Rgb(255, 255, 255));
-        }
+        DmdScore(sTop, TW, rx + 1, 60, 14, 23, sScoreHi, sScoreLo, 1);   // in the display window: a group of three digits to a line
     }
     sDirty = 2;
     memcpy(sTopR, sTop, sizeof sTop);
@@ -533,18 +728,28 @@ static void SideJob(void *arg)
 
 // Whole-table view: steps the bulbs' chase, and blinks them all when the ball count changes. Only the bulbs are repainted
 // (into the panels and the clean copy the numbers are drawn over); the number panels are drawn again on top of them.
+static int sCatches = -1, sEvos = -1, sFromBonus;
+static unsigned sWasBonus;              // frame of the last bonus-stage picture (0: none lately)
+void LayoutEvents(int catches, int evolutions) { sCatches = catches; sEvos = evolutions; }
+
+static void StartFx(int fx, int *tick) { sFx = fx; sFxStep = 0; sBulbFlash = 0; *tick = 99; }
 static void AnimateBulbs(void)
 {
-    static int sTick, sLastLives = -1, sLastField = -1;
-    if (gPortView || sMode != 1) { sLastLives = -1; return; }
-    if (gPortField != sLastField) { sLastField = gPortField; sLastLives = -1; }
+    static int sTick, sLastLives = -1, sLastField = -1, sLastCatches = -1, sLastEvos = -1;
+    if (gPortView || sMode != 1) { sLastLives = sLastCatches = sLastEvos = -1; sFx = FX_NONE; sFromBonus = 0; return; }
+    if (gPortField != sLastField) { sLastField = gPortField; sLastLives = sLastCatches = sLastEvos = -1; }
     if (sLives != sLastLives) {
-        if (sLastLives >= 0 && sLives >= 0 && sLives < 10) { sBulbFlash = 12; sTick = BULB_STEP; }
+        if (sLastLives >= 0 && sLives >= 0 && sLives < 10) { sBulbFlash = 12; sFx = FX_NONE; sTick = BULB_STEP; }
         sLastLives = sLives;
     }
-    if (++sTick < (sBulbFlash ? 5 : BULB_STEP)) return;
+    // a new catch or evolution this ball (the counts start again at 0 with each ball)
+    if (sCatches != sLastCatches) { if (sLastCatches >= 0 && sCatches > sLastCatches) StartFx(FX_CATCH, &sTick); sLastCatches = sCatches; }
+    if (sEvos != sLastEvos) { if (sLastEvos >= 0 && sEvos > sLastEvos) StartFx(FX_EVO, &sTick); sLastEvos = sEvos; }
+    if (sFromBonus) { sFromBonus = 0; StartFx(FX_BONUS, &sTick); }
+    if (++sTick < (sFx ? (sFx == FX_BONUS ? 6 : 3) : sBulbFlash ? 5 : BULB_STEP)) return;
     sTick = 0;
-    if (sBulbFlash) sBulbFlash--;
+    if (sFx) { if (++sFxStep >= (sFx == FX_BONUS ? 16 : 40)) sFx = FX_NONE; }
+    else if (sBulbFlash) sBulbFlash--;
     else sBulbPhase = (sBulbPhase + 1) & 3;
     int tx, tw, bx, bw;
     LayoutTableCols(&tx, &tw, &bx, &bw);
@@ -559,11 +764,48 @@ static void AnimateBulbs(void)
     sShown[0] = ~0u;                   // the numbers go back on top, and the panels are copied to the screens
 }
 
+// ---- switching views on a table: a short fade through black ------------------------------------------------------------
+// Y on a table no longer cuts straight from one view to the other: the picture dims to black over FADE_N frames, the view
+// flips on the black frame, and the new view comes up over FADE_N more (a fifth of a second in all). Both presenters
+// draw the dimmed frames (ctr.c on the CPU, gpu3ds.c with a dark rectangle over everything).
+#define FADE_N 6
+static int sFadeT;                     // 0 = no switch under way, else 1..2*FADE_N
+int LayoutViewSwitch(void)
+{
+    if (sMode != 1) return 0;          // menus switch at once (only the button's text changes)
+    if (!sFadeT) sFadeT = 1;           // a press during a switch is taken as part of it
+    return 1;
+}
+int LayoutFade(void)
+{
+    if (!sFadeT) return 0;
+    return sFadeT <= FADE_N ? sFadeT * 16 / FADE_N : (2 * FADE_N - sFadeT) * 16 / FADE_N;
+}
+static void StepFade(void)
+{
+    if (!sFadeT) return;
+    if (sMode != 1) { sFadeT = 0; return; }
+    if (++sFadeT == FADE_N) gPortView ^= 1;          // the black frame: the new view is painted under it
+    if (sFadeT > 2 * FADE_N) { sFadeT = 0; LayoutRepaint(); }   // the margins go to the screens again at full brightness
+}
+void LayoutDimRow(u16 *dst, const u16 *src, int n, int level)
+{
+    if (level >= 16) { memset(dst, 0, (size_t)n * 2); return; }
+    const int k = 16 - level;
+    for (int i = 0; i < n; i++) {
+        u16 c = src[i];
+        dst[i] = (u16)((((c >> 11) * k >> 4) << 11) | ((((c >> 5) & 63) * k >> 4) << 5) | ((c & 31) * k >> 4));
+    }
+}
+
 // Margin art and number panels: repainted only when the view or the table changes, or the numbers do.
 // Both presenters need this; only the CPU one then copies the table into the panel images.
 void LayoutPrepare(void)
 {
+    StepFade();
     if (sMode != 1 || sPaintedView != gPortView || sPaintedField != gPortField) {
+        if (sMode == 0 && sWasBonus && gPortFrame - sWasBonus < 180) sFromBonus = 1;   // straight back from a bonus stage: the bulbs celebrate
+        sWasBonus = 0;
         sMode = 1;
         if (sPaintedView != gPortView) sSnap = 1;
         sPaintedView = gPortView;
@@ -629,13 +871,12 @@ void LayoutFrame(const u16 *tall, const u16 *right)
 
 #define MENU_X 80
 #define MENU_Y 40
-static void PaintMenuButton(int top, int height)
+static void PaintMenuButton(int left, int right, int top, int height)
 {
     const u16 face = Rgb(40, 56, 110), edge = Rgb(255, 214, 120);
     for (int y = top; y < top + height; y++)
-        for (int x = MENU_BUTTON_LEFT; x < MENU_BUTTON_RIGHT; x++)
-            sBot[y * BW + x] = (y == top || y == top + height - 1
-                || x == MENU_BUTTON_LEFT || x == MENU_BUTTON_RIGHT - 1) ? edge : face;
+        for (int x = left; x < right; x++)
+            sBot[y * BW + x] = (y == top || y == top + height - 1 || x == left || x == right - 1) ? edge : face;
 }
 
 static const char *GpuModeName(int mode)
@@ -734,8 +975,10 @@ static void PaintBonusBottom(int bf)
     sBonusShown[4] = (unsigned)bf;
 }
 
+static int sMenuFill = -1;             // the layout the top panel was last painted with (1 = 1.5x, 0 = 1:1 in a frame)
 static void PaintMenuPanels(int fill)
 {
+    sMenuFill = fill;
     // top: the 240x160 picture sits at 1:1 in the middle (pixel for pixel, no scaling);
     // everything around it is our own backdrop in the same style as the bottom panel
     for (int y = 0; y < PH; y++) {
@@ -810,11 +1053,12 @@ static void PaintMenuPanels(int fill)
         Text(sBot, BW, x, y, rows[i][0], 1, key);
         Text(sBot, BW, x + (i & 1 ? 36 : 62), y, rows[i][1], 1, white);
     }
-    PaintMenuButton(MENU_VIEW_TOP, MENU_VIEW_HEIGHT);
+    PaintMenuButton(MENU_BUTTON_LEFT, MENU_VIEW_RIGHT, MENU_VIEW_TOP, MENU_VIEW_HEIGHT);
     Text(sBot, BW, 24, MENU_VIEW_TOP + 6, gPortView ? "VIEW: FOLLOW BALL" : "VIEW: WHOLE TABLE", 1, white);
-    Text(sBot, BW, 204, MENU_VIEW_TOP + 6, "TAP OR PRESS Y", 1, key);
+    PaintMenuButton(MENU_SIZE_LEFT, MENU_BUTTON_RIGHT, MENU_VIEW_TOP, MENU_VIEW_HEIGHT);
+    Text(sBot, BW, MENU_SIZE_LEFT + 8, MENU_VIEW_TOP + 6, gPortMenuSharp ? "MENUS: SHARP 1:1" : "MENUS: LARGE 1.5X", 1, white);
 
-    PaintMenuButton(MENU_GPU_TOP, MENU_GPU_HEIGHT);
+    PaintMenuButton(MENU_BUTTON_LEFT, MENU_BUTTON_RIGHT, MENU_GPU_TOP, MENU_GPU_HEIGHT);
     Text(sBot, BW, 24, MENU_GPU_TOP + 5, "ACTIVE:", 1, soft);
     Text(sBot, BW, 72, MENU_GPU_TOP + 5, GpuModeName(gPortGpuActiveMode), 1, white);
     Text(sBot, BW, 24, MENU_GPU_TOP + 16, "NEXT START:", 1, soft);
@@ -827,7 +1071,40 @@ static void PaintMenuPanels(int fill)
 int gPortGpuMode = '1', gPortGpuStarted = '1';
 int gPortGpuActiveMode = '?';
 int LayoutMenuActive(void) { return sMode == 0 && !BonusField(); }
-void LayoutMenuRefresh(void) { if (sMode == 0) { PaintMenuPanels(1); sDirty = 2; } }
+int gPortMenuSharp;
+static int MenuFill(void) { return BonusField() || !gPortMenuSharp; }   // bonus stages are always shown large
+void LayoutMenuRefresh(void) { if (sMode == 0) { PaintMenuPanels(MenuFill()); sDirty = 2; } }
+
+// Where the 240x160 picture sits on the top screen: [x0, x1) x [y0, y1).
+static void MenuRect(int fill, int *x0, int *x1, int *y0, int *y1)
+{
+    if (fill) { *x0 = 20; *x1 = 380; *y0 = 0; *y1 = PH; }
+    else { *x0 = MENU_X; *x1 = MENU_X + GBA_W; *y0 = MENU_Y; *y1 = MENU_Y + GBA_H; }
+}
+
+// Stereo for menus and bonus stages: the right eye sees the frame (everything around the picture) moved left by up to
+// four pixels and the picture where it is, so the frame stands out of the screen and the picture sits back behind it, as
+// through a window. Where the frame moves off the picture's edge, the right eye looks into the recess: a dark shadow.
+// The picture itself is the same in both eyes, pixel for pixel.
+void LayoutMenuStereo(int depth)
+{
+    int s = (depth * 4 + 128) >> 8;
+    if (s < 1) s = 1;
+    int x0, x1, y0, y1;
+    MenuRect(sMenuFill, &x0, &x1, &y0, &y1);
+    for (int y = 0; y < PH; y++) {
+        const u16 *l = sTop + y * TW;
+        u16 *r = sTopR + y * TW;
+        int rowIn = y >= y0 && y < y1;
+        for (int x = 0; x < TW; x++) {
+            int fx = x + s;
+            if (!rowIn || fx < x0 || fx >= x1)                 // the frame covers this pixel: the frame's pixel s to the right
+                r[x] = fx < TW ? l[fx] : l[fx - 16];           // past the edge: the backdrop's stripes repeat every 16 columns
+            else if (x >= x0) r[x] = l[x];                     // the picture
+            else r[x] = (u16)((l[x] >> 2) & 0x39E7);           // the recess between the frame and the picture
+        }
+    }
+}
 
 // 240 source pixels to 360: every 2 become 3, the middle one blended.
 static void Row3of2(const u16 *s, u16 *d)
@@ -847,6 +1124,7 @@ void LayoutMenuFrame(const u16 *src)
     }
     static int sKind = -1;
     int bf = BonusField();
+    if (bf) sWasBonus = gPortFrame ? gPortFrame : 1;
     if (bf != sKind) { sKind = bf; repaint = 1; }
     if (bf && !repaint && (sTick & 3) == 0 && (sBonusShown[0] != sScoreLo || sBonusShown[1] != sScoreHi
                || sBonusShown[2] != (unsigned)sLives || sBonusShown[3] != (unsigned)sCoins)) {
@@ -858,9 +1136,15 @@ void LayoutMenuFrame(const u16 *src)
         PortGameRecords(rec);
         if (memcmp(rec, sRecSeen, sizeof rec)) { memcpy(sRecSeen, rec, sizeof rec); repaint = 1; }
     }
+    int fill = MenuFill();
+    if (fill != sMenuFill) repaint = 1;
     if (repaint) {
-        PaintMenuPanels(1);
+        PaintMenuPanels(fill);
         sDirty = 2;
+    }
+    if (!fill) {                       // sharp: pixel for pixel in the middle, inside the frame PaintMenuPanels drew
+        for (int y = 0; y < GBA_H; y++) memcpy(sTop + (MENU_Y + y) * TW + MENU_X, src + y * GBA_W, GBA_W * 2);
+        return;
     }
     u16 r[2][360] __attribute__((aligned(4)));
     u16 *d = sTop + 20;
