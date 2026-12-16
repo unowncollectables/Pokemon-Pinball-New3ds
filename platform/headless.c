@@ -40,6 +40,7 @@ void PlatInit(int argc, char **argv)
 {
     const char *view = getenv("PORT_VIEW");
     if (view) gPortView = atoi(view);
+    if (getenv("PORT_MENU_SHARP")) gPortMenuSharp = atoi(getenv("PORT_MENU_SHARP"));
     sBonusCheck = getenv("PORT_TEST_BONUS") != NULL;
     sTrace = getenv("PORT_TEST_TRACE") != NULL;
     for (int i = 1; i < argc; i++) {
@@ -115,7 +116,15 @@ u16 PlatKeys(void)
 
 static void DumpPpm(const u16 *fb, int h);
 static void DumpPanels(int withRight);
-void PlatPresent(const u16 *fb) { DumpPpm(fb, GBA_H); LayoutMenuFrame(fb); DumpPanels(0); }
+int PlatDepth(void);
+void PlatPresent(const u16 *fb)
+{
+    DumpPpm(fb, GBA_H);
+    LayoutMenuFrame(fb);
+    int depth = PlatDepth();
+    if (depth) LayoutMenuStereo(depth);              // the picture sits back in its frame
+    DumpPanels(depth != 0);
+}
 #include <pthread.h>
 static pthread_t sWorker;
 static pthread_mutex_t sMu = PTHREAD_MUTEX_INITIALIZER;
@@ -167,6 +176,8 @@ static void DumpPanels(int withRight)
     for (int i = 0; i < sNumDump; i++) if (sDump[i] == gPortFrame) want = 1;
     if (!want || !getenv("PORT_LAYOUTDUMP")) return;
     static const int W[3] = { 400, 320, 400 };
+    static u16 dim[400];
+    const int fade = LayoutFade();                   // what the screens show while the view switches
     for (int p = 0; p < (withRight ? 3 : 2); p++) {
         char path[320];
         snprintf(path, sizeof path, "%s/f%05u_%s.ppm", sOut, (unsigned)gPortFrame, p == 2 ? "topR" : p ? "bot" : "top");
@@ -175,7 +186,8 @@ static void DumpPanels(int withRight)
         const u16 *img = p == 2 ? LayoutTopR() : p ? LayoutBot() : LayoutTop();
         fprintf(f, "P6\n%d 240\n255\n", W[p]);
         for (int i = 0; i < W[p] * 240; i++) {
-            u16 c = img[i];
+            if (fade && i % W[p] == 0) LayoutDimRow(dim, img + i, W[p], fade);
+            u16 c = fade ? dim[i % W[p]] : img[i];
             u8 rgb[3] = { (c >> 11) << 3 | (c >> 11) >> 2, ((c >> 5) & 63) << 2 | ((c >> 5) & 63) >> 4, (c & 31) << 3 | (c & 31) >> 2 };
             fwrite(rgb, 1, 3, f);
         }
@@ -187,6 +199,8 @@ int PlatDepth(void) { const char *e = getenv("PORT_DEPTH"); return e ? atoi(e) :
 
 void PlatPresentTall(const u16 *fb, const u16 *right)
 {
+    const char *vs = getenv("PORT_TEST_VIEWSWITCH");    // frame of a Y press (the switch with its fade)
+    if (vs && gPortFrame == (u32)atoi(vs) && !LayoutViewSwitch()) gPortView ^= 1;
     DumpPpm(fb, TALL_H);
     LayoutFrame(fb, right);
     DumpPanels(right != NULL);

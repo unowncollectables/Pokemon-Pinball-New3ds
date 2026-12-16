@@ -42,6 +42,8 @@ extern u32 gPortFrame;                 // frames presented so far
 #define PORT_WB 2048                   // Y bias the patched game adds to world sprites
 #define TALL_H 480                     // two 240-row screens, one above the other
 #define TALL_BAND 280                  // default first row of the fixed-on-screen band (menus, score): centred on the bottom screen
+#define APRON_Y 448                    // first tall row under the table art: only the backdrop colour shows there
+#define APRON_H (TALL_H - APRON_Y)
 extern u8 gPortTall, gSnapTall;
 extern u8 gOamSnap[];
 extern s16 gOamYWSnap[];
@@ -75,6 +77,7 @@ typedef struct {
     int fade, evy;                     // brightness fade over everything: 0 none, 1 towards white, 2 towards black; evy 1-16
     int eva, evb;                      // blend weights (0-16) of semi-transparent sprites
     int bandChanged;                   // the band picture differs from the last frame's
+    const u16 *apron;                  // RGB565, GBA_W x APRON_H: the backdrop of the empty rows under the table (NULL: the plain colour)
 } PpuGpuFrame;
 extern int gPpuGpuCompose;             // set by the platform: 0 off, 1 describe frames for the GPU and skip the CPU compose, 2 also compose on the CPU (to compare)
 void PpuGpuSetStage(u16 *layer[3], u16 *band);   // linear-memory RGBA5551 staging: three layers of LTEXW x 512, the band 256 x 256
@@ -141,6 +144,8 @@ extern int gPortGpuStarted;           // selection captured at launch
 extern int gPortGpuActiveMode;        // initialized table renderer, or '?' before the first table
 #define MENU_BUTTON_LEFT 16
 #define MENU_BUTTON_RIGHT 304
+#define MENU_VIEW_RIGHT 156                // the view button and the menu size button share a row
+#define MENU_SIZE_LEFT 164
 #define MENU_VIEW_TOP 150
 #define MENU_GPU_TOP 176
 #define MENU_VIEW_HEIGHT 20
@@ -151,6 +156,13 @@ extern int gPortView;                 // 0 = 1:1 with side panels, 1 = zoomed an
 const u16 *LayoutTop(void);           // 400x240, row-major
 const u16 *LayoutBot(void);           // 320x240, row-major
 void LayoutStats(unsigned scoreLo, unsigned scoreHi, int lives, int coins);
+void LayoutEvents(int catches, int evolutions);   // the game's running counts this ball (the bulbs celebrate a new one)
+const u16 *LayoutApron(void);         // our apron art for the band under the table, GBA_W x APRON_H, for the table in play
+extern int gPortMenuSharp;            // 1 = menus at 1:1 in a frame, 0 = 1.5x filling the top screen (saved in view.cfg)
+int  LayoutViewSwitch(void);          // Y on a table: 1 = a short fade carries the switch (the view flips at its darkest frame)
+int  LayoutFade(void);                // darkness of this frame's picture, 0 (none) to 16 (black)
+void LayoutDimRow(u16 *dst, const u16 *src, int n, int level);   // n pixels at (16 - level) / 16 brightness
+void LayoutMenuStereo(int depth);     // the right-eye top panel for a menu or bonus stage: the frame stands out, the picture sits back
 int  LayoutCamera(void);              // once per frame before drawing: moves the camera, returns the tall row where the fixed-on-screen band is drawn
 void LayoutFrame(const u16 *tall, const u16 *right);
 void LayoutPrepare(void);              // margin art and number panels only (what the GPU presenter needs; the table itself is drawn by the GPU)

@@ -64,6 +64,7 @@ static void SetLayout(int layout)
 }
 
 static void BlitCols(u16 *fb, int panelW, const u16 *img, int c0, int c1);
+static void BlitColsDim(u16 *fb, int panelW, const u16 *img, int c0, int c1, int level);
 static int s3d;                                 // stereo output is switched on
 static int sGpuActive;                          // the last frame was drawn by the GPU presenter (gpu3ds.c)
 
@@ -72,7 +73,9 @@ void PlatPresent(const u16 *src)
     if (sGpuActive) { GpuIdle(); sGpuActive = 0; }   // the GPU's last frame must be on the screens before the CPU writes them
     SetLayout(0);
     u32 t0 = PlatTicksUs();
-    if (s3d) { s3d = 0; gfxSet3D(false); }
+    // 3D: the picture sits back behind its frame (layout.c builds the right eye); the slider sets how far
+    int depth = PlatDepth(), on3d = depth > 0;
+    if (on3d != s3d) { s3d = on3d; gfxSet3D(on3d); LayoutRepaint(); }
     LayoutMenuFrame(src);
     u16 w, h;
     u16 *top = (u16 *)gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &w, &h);
@@ -83,6 +86,10 @@ void PlatPresent(const u16 *src)
         LayoutMarginsDone();
     }
     BlitCols(top, TOP_W, LayoutTop(), 16, 384);
+    if (s3d) {                                      // the right eye differs at every edge of the picture: all of it, every frame
+        LayoutMenuStereo(depth);
+        BlitCols((u16 *)gfxGetFramebuffer(GFX_TOP, GFX_RIGHT, &w, &h), TOP_W, LayoutTopR(), 0, TOP_W);
+    }
     gfxFlushBuffers();
     gfxSwapBuffers();
     u32 t1 = PlatTicksUs();
@@ -108,6 +115,22 @@ static void BlitCols(u16 *fb, int panelW, const u16 *img, int c0, int c1)
             d[5 * H] = s[5];
             d[6 * H] = s[6];
             d[7 * H] = s[7];
+        }
+    }
+}
+
+// BlitCols at (16 - level) / 16 brightness, a row of 8 columns at a time.
+static void BlitColsDim(u16 *fb, int panelW, const u16 *img, int c0, int c1, int level)
+{
+    const int H = TOP_H;
+    u16 t[8];
+    for (int x0 = c0; x0 < c1; x0 += 8) {
+        u16 *col = fb + x0 * H + (H - 1);
+        const u16 *s = img + x0;
+        for (int y = 0; y < H; y++, s += panelW) {
+            u16 *d = col - y;
+            LayoutDimRow(t, s, 8, level);
+            for (int i = 0; i < 8; i++) d[i * H] = t[i];
         }
     }
 }
@@ -139,19 +162,27 @@ void PlatPresentTall(const u16 *src, const u16 *right)
     u16 *top = (u16 *)gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &w, &h);
     u16 *topR = on3d ? (u16 *)gfxGetFramebuffer(GFX_TOP, GFX_RIGHT, &w, &h) : NULL;
     u16 *bot = (u16 *)gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &w, &h);
-    if (LayoutMarginsDirty()) {
-        BlitCols(top, TOP_W, LayoutTop(), 0, tx);
-        BlitCols(top, TOP_W, LayoutTop(), tx + tw, TOP_W);
-        if (topR) {
-            BlitCols(topR, TOP_W, LayoutTopR(), 0, tx);
-            BlitCols(topR, TOP_W, LayoutTopR(), tx + tw, TOP_W);
-        }
-        BlitCols(bot, BOT_W, LayoutBot(), 0, BOT_W);
+    int fade = LayoutFade();
+    if (fade) {                                     // switching views: everything dimmed, every column, every frame
+        BlitColsDim(top, TOP_W, LayoutTop(), 0, TOP_W, fade);
+        if (topR) BlitColsDim(topR, TOP_W, LayoutTopR(), 0, TOP_W, fade);
+        BlitColsDim(bot, BOT_W, LayoutBot(), 0, BOT_W, fade);
         LayoutMarginsDone();
+    } else {
+        if (LayoutMarginsDirty()) {
+            BlitCols(top, TOP_W, LayoutTop(), 0, tx);
+            BlitCols(top, TOP_W, LayoutTop(), tx + tw, TOP_W);
+            if (topR) {
+                BlitCols(topR, TOP_W, LayoutTopR(), 0, tx);
+                BlitCols(topR, TOP_W, LayoutTopR(), tx + tw, TOP_W);
+            }
+            BlitCols(bot, BOT_W, LayoutBot(), 0, BOT_W);
+            LayoutMarginsDone();
+        }
+        BlitCols(top, TOP_W, LayoutTop(), tx, tx + tw);
+        if (topR) BlitCols(topR, TOP_W, LayoutTopR(), tx, tx + tw);
+        BlitCols(bot, BOT_W, LayoutBot(), bx, bx + bw);
     }
-    BlitCols(top, TOP_W, LayoutTop(), tx, tx + tw);
-    if (topR) BlitCols(topR, TOP_W, LayoutTopR(), tx, tx + tw);
-    BlitCols(bot, BOT_W, LayoutBot(), bx, bx + bw);
     gfxFlushBuffers();
     gfxSwapBuffers();
     u32 t1 = PlatTicksUs();
@@ -218,7 +249,14 @@ static void CycleGpuMode(int dir)
 
 static void ToggleView(void)
 {
-    gPortView ^= 1;
+    if (!LayoutViewSwitch()) gPortView ^= 1;      // on a table a short fade carries the switch and flips the view
+    SaveView();
+    LayoutMenuRefresh();
+}
+
+static void ToggleMenuSize(void)
+{
+    gPortMenuSharp ^= 1;
     SaveView();
     LayoutMenuRefresh();
 }
@@ -235,10 +273,12 @@ int PlatPump(void)
     if (LayoutMenuActive()) {
         if (hidKeysDown() & KEY_TOUCH) {
             touchPosition t; hidTouchRead(&t);
-            if (t.px >= MENU_BUTTON_LEFT && t.px < MENU_BUTTON_RIGHT) {
-                if (t.py >= MENU_VIEW_TOP && t.py < MENU_VIEW_TOP + MENU_VIEW_HEIGHT) ToggleView();
-                if (t.py >= MENU_GPU_TOP && t.py < MENU_GPU_TOP + MENU_GPU_HEIGHT) CycleGpuMode(1);
+            if (t.py >= MENU_VIEW_TOP && t.py < MENU_VIEW_TOP + MENU_VIEW_HEIGHT) {
+                if (t.px >= MENU_BUTTON_LEFT && t.px < MENU_VIEW_RIGHT) ToggleView();
+                if (t.px >= MENU_SIZE_LEFT && t.px < MENU_BUTTON_RIGHT) ToggleMenuSize();
             }
+            if (t.px >= MENU_BUTTON_LEFT && t.px < MENU_BUTTON_RIGHT && t.py >= MENU_GPU_TOP && t.py < MENU_GPU_TOP + MENU_GPU_HEIGHT)
+                CycleGpuMode(1);
         }
         if (k & KEY_SELECT) {
             if (hidKeysDown() & KEY_DRIGHT) CycleGpuMode(1);
@@ -368,7 +408,7 @@ int PlatFileWrite(const char *name, const void *buf, size_t size)
     return (int)n;
 }
 
-static void WriteView(void) { char v[2] = { gPortView ? '1' : '0', (char)('A' + gPortSeam) }; PlatFileWrite("view.cfg", v, 2); }
+static void WriteView(void) { char v[3] = { gPortView ? '1' : '0', (char)('A' + gPortSeam), gPortMenuSharp ? 'S' : 'L' }; PlatFileWrite("view.cfg", v, 3); }
 static void SaveView(void) { sViewSaveAt = (int)gPortFrame + 90; }   // after the buttons have rested for 1.5 s, so a press never stalls a frame
 
 void PlatLog(const char *fmt, ...)
@@ -482,7 +522,7 @@ void PlatInit(int argc, char **argv)
         gPortGpuMode = gPortGpuStarted = mode;
         if (mode == '0') gPortGpuActiveMode = '0';
     }
-    { char v[2] = { 0, 0 }; int n = PlatFileRead("view.cfg", v, 2); if (n >= 1) gPortView = v[0] == '1'; if (n >= 2 && v[1] >= 'A' && v[1] <= 'A' + 24) gPortSeam = v[1] - 'A'; }
+    { char v[3] = { 0, 0, 0 }; int n = PlatFileRead("view.cfg", v, 3); if (n >= 1) gPortView = v[0] == '1'; if (n >= 2 && v[1] >= 'A' && v[1] <= 'A' + 24) gPortSeam = v[1] - 'A'; if (n >= 3) gPortMenuSharp = v[2] == 'S'; }
     ClearTop();
     AudioInit();
     aptHook(&sAptCookie, OnApt, NULL);
