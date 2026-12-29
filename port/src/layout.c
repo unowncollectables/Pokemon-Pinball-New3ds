@@ -3,6 +3,7 @@
 // only has to rotate them onto the console. All art is generated in code.
 #include <string.h>
 #include "port.h"
+#include "ui.h"
 
 #define TW 400
 #define BW 320
@@ -16,7 +17,7 @@ int gPortBallY = -1;                   // ball row on the tall board, -1 when un
 
 static u16 sTopBg[TW * PH];            // the painted strips without text, so the numbers can be redrawn cheaply
 static unsigned sScoreLo, sScoreHi; static int sLives, sCoins;
-static unsigned sShown[11] = { 1, 1, 1, 1 };
+static unsigned sShown[20] = { 1, 1, 1, 1 };
 void LayoutStats(unsigned lo, unsigned hi, int lives, int coins) { sScoreLo = lo; sScoreHi = hi; sLives = lives; sCoins = coins; }
 static int sPaintedView = -1, sPaintedField = -1;
 static int sMode = 1;                  // 1 = tall table, 0 = a 240x160 screen (menus, bonus stages)
@@ -25,6 +26,9 @@ static int sR0;                        // zoomed view: first board row shown, sc
 static float sCam, sCamVel, sBallVel;  // camera position (board rows), its speed, and the ball's speed
 static int sMoving;
 static int sLastBall = -1, sSnap = 1;  // sSnap: jump to the target instead of gliding
+
+static int sPanel;                     // the settings panel has the bottom screen (panel.c)
+static int sForce;                     // paint everything again, without moving the camera
 
 const u16 *LayoutTop(void) { return sTop; }
 const u16 *LayoutBot(void) { return sBot; }
@@ -69,6 +73,8 @@ static const struct { char c; u8 r[7]; } sFont[] = {
     // narrow marks: one column wide; '.' and ',' take 2 columns so long scores fit the strips, the rest 4 (see Advance)
     {'.', {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10}}, {',', {0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x10}},
     {':', {0x00, 0x00, 0x08, 0x00, 0x00, 0x08, 0x00}}, {'!', {0x08, 0x08, 0x08, 0x08, 0x08, 0x00, 0x08}},
+    {'<', {0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02}}, {'>', {0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08}},
+    {'%', {0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03}},
     {'\'', {0x08, 0x08, 0x10, 0x00, 0x00, 0x00, 0x00}},
 };
 
@@ -308,7 +314,7 @@ static void Paint(void)
     // left and right strips on both panels
     Strip(sTop, TW, 0, tx, 1, gPortField, gPortView, 1);
     Strip(sTop, TW, tx + tw, TW - tx - tw, 0, gPortField, gPortView, 1);
-    if (bx) {                          // the whole-table view's bottom strips get the full trim too: glow and bulbs
+    if (bx && !sPanel) {               // the whole-table view's bottom strips get the full trim too: glow and bulbs
         Strip(sBot, BW, 0, bx, 1, gPortField, 0, 0);
         Strip(sBot, BW, bx + bw, BW - bx - bw, 0, gPortField, 0, 0);
     }
@@ -554,9 +560,70 @@ static void DmdScore(u16 *img, int w, int x0, int y0, int cols, int rows, unsign
     DmdDraw(img, w, x0, y0, cols, rows, d);
 }
 
+static void StatClock(const char *s, int x0, int w, int y, int hurry);
 static void StatText(const char *label, const char *val, int y, int sw, int field, int x0)
 {
     StatTextFit(label, val, y, sw, field, x0, 10);
+}
+
+// What the game is doing, for the panels: a mode with a countdown, or nothing special.
+static const char *ModeName(int mode)
+{
+    static const char *const names[] = { "", "", "", "", "CATCH", "EGG HATCH", "EVOLUTION", "TRAVEL", "JIRACHI" };
+    return mode >= 4 && mode <= 8 ? names[mode] : "";
+}
+
+// ---- battery sign and frame rate, along the top of the side panels ----------------------------------------------------
+static int sStatus;                    // what they show, as one number: redrawn when it changes
+static int sBattLevel, sBattCharging, sFps;
+void UiBattery(u16 *img, int w, int x, int y, int level, int charging, int blink)
+{
+    const u16 body = level <= 1 && !charging ? Rgb(255, 80, 70) : Rgb(225, 230, 240), dark = Rgb(14, 14, 22);
+    const u16 fill = charging ? Rgb(255, 214, 120) : level <= 1 ? Rgb(255, 80, 70) : level == 2 ? Rgb(255, 190, 80) : Rgb(110, 220, 120);
+    for (int r = 0; r < 9; r++)
+        for (int c = 0; c < 18; c++) {
+            int edge = c < 16 && (r == 0 || r == 8 || c == 0 || c == 15), knob = c >= 16 && r >= 3 && r <= 5;
+            if (c >= 16 && !knob) continue;
+            u16 col = edge || knob ? body : dark;
+            if (!edge && !knob && r >= 2 && r <= 6 && c >= 2 && c <= 13 && !blink && (c - 2) * 5 < level * 12) col = fill;
+            img[(y + r) * w + x + c] = col;
+        }
+    if (charging) {                    // a small bolt
+        static const u8 bolt[7] = { 0x02, 0x06, 0x0C, 0x1E, 0x06, 0x0C, 0x08 };
+        for (int r = 0; r < 7; r++) for (int c = 0; c < 5; c++) if (bolt[r] & (0x10 >> c)) img[(y + 1 + r) * w + x + 5 + c] = Rgb(255, 255, 255);
+    }
+}
+
+// The status that should be on show: 0 for none, else level + 1, charging (8), blinked out (16), frame rate from bit 8 on.
+void LayoutStatusTick(void)
+{
+    static u32 last, frames, asked;
+    static int have;
+    frames++;
+    u32 now = PlatTicksUs();
+    if (now - last >= 1000000u) {
+        if (last) sFps = (int)((frames * 1000000ull + (now - last) / 2) / (now - last));
+        last = now; frames = 0;
+    }
+    if (!asked || gPortFrame - asked > 300) { asked = gPortFrame ? gPortFrame : 1; have = PlatBattery(&sBattLevel, &sBattCharging); }
+    int s = 0;
+    const int low = sBattLevel <= 1 && !sBattCharging;
+    if (have && (gCfg.battery == 2 || (gCfg.battery == 1 && low)))
+        s = (sBattLevel + 1) | (sBattCharging ? 8 : 0) | (low && (gPortFrame / 32) & 1 ? 16 : 0);
+    if (gCfg.fps) s |= sFps << 8;
+    if (s == sStatus) return;
+    sStatus = s;
+    if (sMode == 0) LayoutMenuRefresh();
+}
+
+static void DrawStatus(u16 *img, int w, int fpsX, int batX, int y)
+{
+    if (sStatus >> 8) {
+        char f[12];
+        Number(f, (unsigned)sStatus >> 8);
+        Text(img, w, fpsX - TextWidth(f, 1) / 2, y + 1, f, 1, Rgb(140, 235, 150));
+    }
+    if (sStatus & 7) UiBattery(img, w, batX - 9, y, (sStatus & 7) - 1, (sStatus & 8) != 0, (sStatus & 16) != 0);
 }
 
 static void DrawStats(int tx)
@@ -564,20 +631,29 @@ static void DrawStats(int tx)
     unsigned rec[PORT_REC_N];
     PortGameRecords(rec);
     int f = gPortField ? PORT_REC_FIELD : 0;
-    unsigned cur[11] = { sScoreLo, sScoreHi, (unsigned)sLives, (unsigned)sCoins, (unsigned)gPortField,
+    int v[PORT_LIVE_N];
+    PortGameLive(v);
+    const unsigned secs = v[PORT_LIVE_TIMER] > 0 ? (unsigned)(v[PORT_LIVE_TIMER] + 59) / 60 : 0;
+    unsigned cur[20] = { sScoreLo, sScoreHi, (unsigned)sLives, (unsigned)sCoins, (unsigned)gPortField,
                          rec[PORT_REC_CAUGHT], rec[PORT_REC_DEXTOTAL], rec[PORT_REC_HI + f], rec[PORT_REC_LO + f],
                          rec[PORT_REC_NAME + f] | rec[PORT_REC_NAME + f + 1] << 8 | rec[PORT_REC_NAME + f + 2] << 16
-                             | rec[PORT_REC_NAME + f + 3] << 24, rec[PORT_REC_SEEN] };
+                             | rec[PORT_REC_NAME + f + 3] << 24, rec[PORT_REC_SEEN],
+                         secs, (unsigned)v[PORT_LIVE_MODE], (unsigned)v[PORT_LIVE_MULT], (unsigned)v[PORT_LIVE_PAUSED], (unsigned)sStatus };
     if (!memcmp(cur, sShown, sizeof cur)) return;
     memcpy(sShown, cur, sizeof cur);
-    for (int y = 50; y < 200; y++) {
+    for (int y = 4; y < 238; y++) {
+        if (y == 18) y = 50;           // the wordmark
         memcpy(sTop + y * TW, sTopBg + y * TW, tx * 2);
         memcpy(sTop + y * TW + TW - tx, sTopBg + y * TW + TW - tx, tx * 2);
     }
-    char b[32], bb[4], cc[12];
-    ScoreText(b, sScoreHi, sScoreLo);
+    char bb[4], cc[12], tt[12], mm[8] = "X ";
     Number(bb, sLives < 0 ? 0 : (unsigned)sLives % 10);
     Number(cc, sCoins < 0 ? 0 : (unsigned)sCoins % 1000);
+    Number(tt, secs / 60);
+    { int n = (int)strlen(tt); tt[n] = ':'; tt[n + 1] = (char)('0' + secs % 60 / 10); tt[n + 2] = (char)('0' + secs % 10); tt[n + 3] = 0; }
+    Number(mm + 1, v[PORT_LIVE_MULT] > 0 ? (unsigned)v[PORT_LIVE_MULT] : 1);
+    DrawStatus(sTop, TW, tx / 2 - 2, TW - tx / 2 + 2, 6);
+    const u16 lab = gPortField == 0 ? Rgb(255, 190, 160) : Rgb(170, 215, 255), gold = Rgb(255, 214, 120);
     if (!gPortView) {
         {   // the score: its label, and the dot-matrix display that Paint set into the panel
             u16 lc = gPortField == 0 ? Rgb(255, 190, 160) : Rgb(170, 215, 255);
@@ -604,18 +680,49 @@ static void DrawStats(int tx)
         Bar(sTop, TW, rx, 146, rw, 5, rec[PORT_REC_CAUGHT], rec[PORT_REC_SEEN], rec[PORT_REC_DEXTOTAL],
             gPortField == 0 ? Rgb(255, 110, 90) : Rgb(110, 180, 255));
         StatTextFit("SEEN", seen, 160, rw, gPortField, rx, 0);
+        // the feet of both strips: paused and the way to the settings, or the mode in play with its clock and the bonus multiplier
+        if (v[PORT_LIVE_PAUSED]) {
+            Text(sTop, TW, 12 + (56 - TextWidth("PAUSED", 1)) / 2, 212, "PAUSED", 1, gold);
+            Text(sTop, TW, rx + (rw - TextWidth("X:", 1)) / 2, 206, "X:", 1, gold);
+            Text(sTop, TW, rx + (rw - TextWidth("SETTINGS", 1)) / 2, 218, "SETTINGS", 1, lab);
+        } else {
+            const char *m = ModeName(v[PORT_LIVE_MODE]);
+            if (m[0]) {
+                Text(sTop, TW, 12 + (56 - TextWidth(m, 1)) / 2, secs ? 204 : 212, m, 1, gold);
+                if (secs) StatClock(tt, 12, 56, 216, secs <= 10);
+            }
+            if (v[PORT_LIVE_MULT] > 0) StatTextFit("BONUS", mm, 200, rw, gPortField, rx, 26);
+        }
     } else {
         // the zoomed view keeps a slim readout in the 40 px margins: balls and coins left, score right
         // (labels above the display windows that Paint set into the margins, the numbers inside them)
         StatTextFit("BALLS", bb, 50, tx - 8, gPortField, 1, 10);
         StatTextFit("COINS", cc, 96, tx - 8, gPortField, 1, 10);
-        u16 lc = gPortField == 0 ? Rgb(255, 190, 160) : Rgb(170, 215, 255);
+        u16 lc = lab;
         int rx = TW - tx + 8, rw = tx - 9;
         Text(sTop, TW, rx + (rw - TextWidth("SCORE", 1)) / 2, 50, "SCORE", 1, lc);
+        if (v[PORT_LIVE_PAUSED]) {
+            Text(sTop, TW, rx + (rw - TextWidth("X:", 1)) / 2, 124, "X:", 1, gold);
+            Text(sTop, TW, rx + (rw - TextWidth("SETUP", 1)) / 2, 136, "SETUP", 1, lc);
+        } else {
+            if (v[PORT_LIVE_MULT] > 0) StatTextFit("BONUS", mm, 142, tx - 8, gPortField, 1, 8);
+            if (secs) {
+                Text(sTop, TW, rx + (rw - TextWidth("TIME", 1)) / 2, 142, "TIME", 1, lc);
+                StatClock(tt, rx, rw, 154, secs <= 10);
+            }
+        }
         DmdScore(sTop, TW, rx + 1, 60, 14, 23, sScoreHi, sScoreLo, 1);   // in the display window: a group of three digits to a line
     }
     sDirty = 2;
     memcpy(sTopR, sTop, sizeof sTop);
+}
+
+// The clock of a mode, in red for its last ten seconds.
+static void StatClock(const char *s, int x0, int w, int y, int hurry)
+{
+    int sc = TextWidth(s, 2) <= w ? 2 : 1;
+    u16 a = hurry ? Rgb(255, 120, 100) : Rgb(255, 255, 255), b = hurry ? Rgb(255, 60, 50) : Rgb(255, 230, 170);
+    TextG(sTop, TW, x0 + (w - TextWidth(s, sc)) / 2, y, s, sc, a, sc > 1 ? b : a);
 }
 
 // ---- smooth scaling ----------------------------------------------------
@@ -757,7 +864,7 @@ static void AnimateBulbs(void)
     Bulbs(sTop, TW, tx + tw, TW - tx - tw, 0, gPortField, 1);
     Bulbs(sTopBg, TW, 0, tx, 1, gPortField, 1);
     Bulbs(sTopBg, TW, tx + tw, TW - tx - tw, 0, gPortField, 1);
-    if (bx) {
+    if (bx && !sPanel) {
         Bulbs(sBot, BW, 0, bx, 1, gPortField, 0);
         Bulbs(sBot, BW, bx + bw, BW - bx - bw, 0, gPortField, 0);
     }
@@ -803,7 +910,8 @@ void LayoutDimRow(u16 *dst, const u16 *src, int n, int level)
 void LayoutPrepare(void)
 {
     StepFade();
-    if (sMode != 1 || sPaintedView != gPortView || sPaintedField != gPortField) {
+    if (sForce || sMode != 1 || sPaintedView != gPortView || sPaintedField != gPortField) {
+        sForce = 0;
         if (sMode == 0 && sWasBonus && gPortFrame - sWasBonus < 180) sFromBonus = 1;   // straight back from a bonus stage: the bulbs celebrate
         sWasBonus = 0;
         sMode = 1;
@@ -836,7 +944,7 @@ void LayoutFrame(const u16 *tall, const u16 *right)
         for (int y = 0; y < PH; y++) {
             memcpy(sTop + y * TW + 80, tall + y * GBA_W, GBA_W * 2);
             if (right) memcpy(sTopR + y * TW + 80, right + y * GBA_W, GBA_W * 2);
-            memcpy(sBot + y * BW + 40, tall + (PH + y) * GBA_W, GBA_W * 2);
+            if (!sPanel) memcpy(sBot + y * BW + 40, tall + (PH + y) * GBA_W, GBA_W * 2);
         }
         return;
     }
@@ -845,7 +953,7 @@ void LayoutFrame(const u16 *tall, const u16 *right)
     // hinge does not appear to jump.
     int r0 = sR0 >> 4, fr = sR0 & 15, last = TALL_H - 1 - r0, crisp = !sMoving;
     ZoomJob top = { tall + r0 * GBA_W, fr, last, sTop + 40, TW, 0, PH, crisp };
-    ZoomJob bot = { tall + r0 * GBA_W, fr + (PH + gPortSeam) * 12, last, sBot, BW, 0, PH, crisp };
+    ZoomJob bot = { tall + r0 * GBA_W, fr + (PH + gPortSeam) * 12, last, sBot, BW, 0, sPanel ? 0 : PH, crisp };
     static u16 mix[GBA_W * 184];
     ZoomJob tr1 = { mix, fr, 0, sTopR + 40, TW, 0, 120, crisp }, tr2 = { mix, fr, 0, sTopR + 40, TW, 120, PH, crisp };
     if (right) {
@@ -879,19 +987,8 @@ static void PaintMenuButton(int left, int right, int top, int height)
             sBot[y * BW + x] = (y == top || y == top + height - 1 || x == left || x == right - 1) ? edge : face;
 }
 
-static const char *GpuModeName(int mode)
-{
-    switch (mode) {
-    case '0': return "CPU";
-    case '1': return "GPU PRESENT";
-    case '2': return "GPU COMPARE";
-    case '3': return "GPU FULL";
-    default: return "AFTER TABLE LOAD";
-    }
-}
-
 // The game state, kept by the patched main loop: during a bonus stage the bottom screen shows that stage, not the settings.
-extern int gPortGameState, gPortFieldRaw, gPortLastMain;
+extern int gPortGameState, gPortFieldRaw;
 #define GAME_STATE_MAIN 2
 static int BonusField(void)
 {
@@ -962,8 +1059,8 @@ static void PaintBonusBottom(int bf)
         Text(sBot, BW, 232 - TextWidth(best, 1), 158, best, 1, white);
         Text(sBot, BW, 248, 158, who, 1, key);
     }
-    static const char *const rows[][2] = {
-        { "L / R", "FLIPPERS" }, { "START", "PAUSE" }, { "HOME", "SAVES, PAUSES" },
+    const char *const rows[][2] = {
+        { gCfg.controls ? "LEFT A" : "L / R", "FLIPPERS" }, { "START", "PAUSE" }, { "HOME", "SAVES, PAUSES" },
     };
     for (int i = 0; i < 3; i++) {
         int x = i & 1 ? 162 : 24, y = 176 + (i >> 1) * 11;
@@ -971,6 +1068,7 @@ static void PaintBonusBottom(int bf)
         Text(sBot, BW, x + (i & 1 ? 36 : 40), y, rows[i][1], 1, white);
     }
     PaintBotFrame();
+    DrawStatus(sBot, BW, 24, BW - 24, 12);
     sBonusShown[0] = sScoreLo; sBonusShown[1] = sScoreHi; sBonusShown[2] = (unsigned)sLives; sBonusShown[3] = (unsigned)sCoins;
     sBonusShown[4] = (unsigned)bf;
 }
@@ -1004,6 +1102,7 @@ static void PaintMenuPanels(int fill)
         Text(sTop, TW, (TW - 15 * 12) / 2, 14, "POKEMON PINBALL", 2, Rgb(255, 255, 255));
         Text(sTop, TW, (TW - 17 * 6) / 2, 216, "RUBY AND SAPPHIRE", 1, Rgb(170, 190, 230));
     }
+    if (sPanel) return;
     if (BonusField()) { PaintBonusBottom(BonusField()); return; }
     // bottom: our own information panel
     PaintBotBackdrop();
@@ -1044,9 +1143,11 @@ static void PaintMenuPanels(int fill)
     }
     for (int x = 24; x < BW - 24; x++) sBot[110 * BW + x] = Rgb(70, 90, 150);
     // controls, two columns
-    static const char *const rows[][2] = {
-        { "L / R", "FLIPPERS" }, { "A", "LAUNCH, SELECT" }, { "START", "PAUSE" },
-        { "Y", "SWITCH VIEW" }, { "3D SLIDER", "DEPTH" }, { "HOME", "SAVES, PAUSES" },
+    const int own = !gCfg.controls;
+    const char *const rows[][2] = {
+        { own ? "L / R" : "LEFT / A", "FLIPPERS" }, { "START", "PAUSE" },
+        { own ? "R" : "A", "LAUNCH" }, { "Y", "SWITCH VIEW" },
+        { own && !gCfg.circle ? "CIRCLE" : own ? "" : "L / R", own && gCfg.circle ? "" : "PUSH TABLE" }, { "HOME", "SAVES, PAUSES" },
     };
     for (int i = 0; i < 6; i++) {
         int x = i & 1 ? 162 : 24, y = 114 + (i >> 1) * 11;
@@ -1058,19 +1159,18 @@ static void PaintMenuPanels(int fill)
     PaintMenuButton(MENU_SIZE_LEFT, MENU_BUTTON_RIGHT, MENU_VIEW_TOP, MENU_VIEW_HEIGHT);
     Text(sBot, BW, MENU_SIZE_LEFT + 8, MENU_VIEW_TOP + 6, gPortMenuSharp ? "MENUS: SHARP 1:1" : "MENUS: LARGE 1.5X", 1, white);
 
-    PaintMenuButton(MENU_BUTTON_LEFT, MENU_BUTTON_RIGHT, MENU_GPU_TOP, MENU_GPU_HEIGHT);
-    Text(sBot, BW, 24, MENU_GPU_TOP + 5, "ACTIVE:", 1, soft);
-    Text(sBot, BW, 72, MENU_GPU_TOP + 5, GpuModeName(gPortGpuActiveMode), 1, white);
-    Text(sBot, BW, 24, MENU_GPU_TOP + 16, "NEXT START:", 1, soft);
-    Text(sBot, BW, 96, MENU_GPU_TOP + 16, GpuModeName(gPortGpuMode), 1, white);
-    Text(sBot, BW, 204, MENU_GPU_TOP + 16, "TAP TO CHANGE", 1, key);
-    Text(sBot, BW, (BW - 32 * 6) / 2, 210, "SELECT UP/DOWN SETS THE VIEW GAP", 1, soft);
+    PaintMenuButton(MENU_BUTTON_LEFT, MENU_BUTTON_RIGHT, MENU_SET_TOP, MENU_SET_HEIGHT);
+    Text(sBot, BW, 28, MENU_SET_TOP + 7, "X", 2, key);
+    Text(sBot, BW, 52, MENU_SET_TOP + 5, "SETTINGS", 1, white);
+    Text(sBot, BW, 52, MENU_SET_TOP + 16, "CONTROLS, SCREEN, STATS, POKEDEX, EXTRAS", 1, soft);
+    Text(sBot, BW, (BW - TextWidth("DURING PLAY: START, THEN X", 1)) / 2, 210, "DURING PLAY: START, THEN X", 1, soft);
     PaintBotFrame();
+    DrawStatus(sBot, BW, 24, BW - 24, 12);
 }
 
 int gPortGpuMode = '1', gPortGpuStarted = '1';
 int gPortGpuActiveMode = '?';
-int LayoutMenuActive(void) { return sMode == 0 && !BonusField(); }
+int LayoutMenuActive(void) { return sMode == 0 && !sPanel && !BonusField(); }
 int gPortMenuSharp;
 static int MenuFill(void) { return BonusField() || !gPortMenuSharp; }   // bonus stages are always shown large
 void LayoutMenuRefresh(void) { if (sMode == 0) { PaintMenuPanels(MenuFill()); sDirty = 2; } }
@@ -1126,7 +1226,8 @@ void LayoutMenuFrame(const u16 *src)
     int bf = BonusField();
     if (bf) sWasBonus = gPortFrame ? gPortFrame : 1;
     if (bf != sKind) { sKind = bf; repaint = 1; }
-    if (bf && !repaint && (sTick & 3) == 0 && (sBonusShown[0] != sScoreLo || sBonusShown[1] != sScoreHi
+    if (sForce) { sForce = 0; repaint = 1; }
+    if (bf && !sPanel && !repaint && (sTick & 3) == 0 && (sBonusShown[0] != sScoreLo || sBonusShown[1] != sScoreHi
                || sBonusShown[2] != (unsigned)sLives || sBonusShown[3] != (unsigned)sCoins)) {
         PaintBonusBottom(bf);          // the running numbers: the bottom screen only, checked every fourth frame
         sDirty = 2;
@@ -1155,3 +1256,19 @@ void LayoutMenuFrame(const u16 *src)
         memcpy(d + 2 * TW, r[1], 720);
     }
 }
+
+// ---- the settings panel (panel.c) ----------------------------------------------------------------------------------------
+// While it is open the bottom screen's image belongs to it: neither the table nor the menu panels draw there.
+void LayoutPanel(int open) { sPanel = open; sForce = 1; LayoutRepaint(); }
+int LayoutPanelOpen(void) { return sPanel; }
+void LayoutPanelDirty(void) { sDirty = 2; }
+
+u16 UiRgb(int r, int g, int b) { return Rgb(r, g, b); }
+int UiTextWidth(const char *s, int scale) { return TextWidth(s, scale); }
+void UiText(u16 *img, int w, int x, int y, const char *s, int scale, u16 col) { Text(img, w, x, y, s, scale, col); }
+void UiBar(u16 *img, int w, int x0, int y0, int bw, int bh, unsigned part, unsigned ghost, unsigned whole, u16 col) { Bar(img, w, x0, y0, bw, bh, part, ghost, whole, col); }
+void UiGem(u16 *img, int w, int cx, int cy, int field) { Gem(img, w, cx, cy, field); }
+void UiNumber(char *out, unsigned v) { Number(out, v); }
+void UiScore(char *out, unsigned hi, unsigned lo) { ScoreText(out, hi, lo); }
+void UiPanelBackdrop(void) { PaintBotBackdrop(); PaintBotFrame(); }
+u16 *UiBottom(void) { return sBot; }

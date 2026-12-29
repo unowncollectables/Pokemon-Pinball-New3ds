@@ -15,6 +15,8 @@ static int sPressed;                   // frames of the current press or release
 void PortSystemSuspend(void)
 {
     PortSaveFlushNow();
+    PortConfigFlushNow();
+    PortStatsFlushNow();
 }
 
 void PortSystemResume(void)

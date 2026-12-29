@@ -11,7 +11,7 @@
 static u32 sMaxFrames = 600;
 static char sOut[256] = ".";
 static u32 sDump[4096]; static int sNumDump; static u32 sDumpEvery;
-static struct { u32 frame, len; u16 keys; } sKeys[4096]; static int sNumKeys;
+static struct { u32 frame, len, keys; int tx, ty; } sKeys[8192]; static int sNumKeys;
 static FILE *sWav; static u32 sWavFrames; static int sWavRate;
 static int sBonusCheck, sTrace;
 
@@ -29,18 +29,30 @@ int HeadlessBonusStep(int isBonusField)
     return 0;
 }
 
-static u16 KeyBit(const char *n)
+// The buttons by name; CR CL CU CD is the circle pad, and T<x>.<y> touches the bottom screen there.
+static u32 KeyBit(const char *n, int *tx, int *ty)
 {
-    static const char *names[] = { "A", "B", "SELECT", "START", "RIGHT", "LEFT", "UP", "DOWN", "R", "L" };
-    for (int i = 0; i < 10; i++) if (!strcmp(n, names[i])) return 1 << i;
-    return 0;
+    static const char *names[] = { "A", "B", "SELECT", "START", "RIGHT", "LEFT", "UP", "DOWN", "R", "L", "X", "Y", "ZL", "ZR", "CR", "CL", "CU", "CD" };
+    for (int i = 0; i < 18; i++) if (!strcmp(n, names[i])) return 1u << i;
+    if (n[0] == 'T' && sscanf(n + 1, "%d.%d", tx, ty) == 2) return PAD_TOUCH;
+    fprintf(stderr, "unknown button %s\n", n);
+    exit(2);
+}
+
+// Settings a test asks for (after settings.cfg was read). The intro plays unless PORT_SKIP_INTRO is given, so that
+// scripted button presses keep their timing.
+static void TestSettings(void)
+{
+    static const struct { const char *env; int *value; } set[] = {
+        { "PORT_VIEW", &gPortView }, { "PORT_MENU_SHARP", &gPortMenuSharp }, { "PORT_CONTROLS", &gCfg.controls }, { "PORT_CIRCLE", &gCfg.circle },
+        { "PORT_TOUCH", &gCfg.touch }, { "PORT_FPS", &gCfg.fps }, { "PORT_BATTERY_SIGN", &gCfg.battery }, { "PORT_EXTRAS", &gPortExtras },
+    };
+    for (unsigned i = 0; i < sizeof set / sizeof set[0]; i++) if (getenv(set[i].env)) *set[i].value = atoi(getenv(set[i].env));
+    gPortSkipIntro = getenv("PORT_SKIP_INTRO") != NULL;
 }
 
 void PlatInit(int argc, char **argv)
 {
-    const char *view = getenv("PORT_VIEW");
-    if (view) gPortView = atoi(view);
-    if (getenv("PORT_MENU_SHARP")) gPortMenuSharp = atoi(getenv("PORT_MENU_SHARP"));
     sBonusCheck = getenv("PORT_TEST_BONUS") != NULL;
     sTrace = getenv("PORT_TEST_TRACE") != NULL;
     for (int i = 1; i < argc; i++) {
@@ -56,9 +68,10 @@ void PlatInit(int argc, char **argv)
                 char *pl = strchr(t, '+');
                 sKeys[sNumKeys].len = pl ? atoi(pl + 1) : 4;
                 sKeys[sNumKeys].frame = atoi(t);
-                u16 k = 0; char *q;
-                while ((q = strchr(c, '+'))) { *q = 0; k |= KeyBit(c); c = q + 1; }
-                k |= KeyBit(c);
+                u32 k = 0; char *q;
+                int *tx = &sKeys[sNumKeys].tx, *ty = &sKeys[sNumKeys].ty;
+                while ((q = strchr(c, '+'))) { *q = 0; k |= KeyBit(c, tx, ty); c = q + 1; }
+                k |= KeyBit(c, tx, ty);
                 sKeys[sNumKeys++].keys = k;
             }
         } else if (!strcmp(argv[i], "--wav")) {
@@ -103,16 +116,61 @@ int PlatPump(void)
         printf("check: broke %d music track(s) at frame %u\n", PortAudioTestBreak(), (unsigned)gPortFrame);
     if (sSuspendAt >= 0 && (int)gPortFrame == sSuspendAt + 240)
         printf("check: table state %d at frame %u\n", PortGamePauseState(), (unsigned)gPortFrame);
+    if (sTrace) {                       // the ball and the random numbers: two runs that print the same played the same
+        int v[8];
+        PortGameTrace(v);
+        PlatLog("trace %u %d %d %d %d %x %d %d %d", gPortFrame, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+    }
     return gPortFrame < sMaxFrames;
 }
 
-u16 PlatKeys(void)
+// PORT_TEST_BOT=1: a simple player. It launches, flips when the ball comes down to the flippers and answers what the game
+// asks with A, so a long run sees real play. It goes by the state of the game alone: equal games get equal presses,
+// and another number plays another game.
+static void Bot(PortPad *p)
 {
-    u16 k = 0;
-    for (int i = 0; i < sNumKeys; i++)
-        if (gPortFrame >= sKeys[i].frame && gPortFrame < sKeys[i].frame + sKeys[i].len) k |= sKeys[i].keys;
-    return k;
+    static int on = -1, hold, wait;
+    static u32 keys;
+    if (on < 0) on = getenv("PORT_TEST_BOT") ? atoi(getenv("PORT_TEST_BOT")) : 0;
+    int v[PORT_LIVE_N], t[8];
+    PortGameLive(v);
+    if (!on || !v[PORT_LIVE_ON] || v[PORT_LIVE_PAUSED]) return;
+    PortGameTrace(t);
+    if (hold > 0) { hold--; p->held |= keys; wait = 6; return; }
+    if (wait > 0) { wait--; return; }
+    const int x = t[0] / 256, y = t[1] / 256, field = v[PORT_LIVE_FIELD];
+    if (v[PORT_LIVE_CHUTE]) { keys = PAD_R; hold = 20 + (gPortFrame + on * 7) % 40; return; }
+    const int line = field < 2 ? 378 : 125;                  // about where the flippers are
+    if (y > line && t[3] > -40 && x > 60 && x < 180) { keys = x < 100 ? PAD_L : x > 116 ? PAD_R : PAD_L | PAD_R; hold = 6 + (on + gPortFrame) % 5; return; }
+    if (gPortFrame % 90 == 0) { keys = PAD_A; hold = 3; }
 }
+
+void PlatPad(PortPad *p)
+{
+    static u32 last;
+    memset(p, 0, sizeof *p);
+    for (int i = 0; i < sNumKeys; i++)
+        if (gPortFrame >= sKeys[i].frame && gPortFrame < sKeys[i].frame + sKeys[i].len) {
+            p->held |= sKeys[i].keys;
+            if (sKeys[i].keys & PAD_TOUCH) { p->touch = 1; p->tx = sKeys[i].tx; p->ty = sKeys[i].ty; }
+        }
+    Bot(p);
+    p->down = p->held & ~last;
+    last = p->held;
+}
+
+int PlatBattery(int *level, int *charging)
+{
+    const char *e = getenv("PORT_BATTERY");              // "2" or "2+" (charging)
+    if (!e) return 0;
+    *level = atoi(e);
+    *charging = strchr(e, '+') != NULL;
+    return 1;
+}
+
+int PlatBgStart(void (*fn)(void *), void *arg) { (void)fn; (void)arg; return 0; }
+int PlatBgDone(void) { return 1; }
+void PlatBgWait(void) { }
 
 static void DumpPpm(const u16 *fb, int h);
 static void DumpPanels(int withRight);
@@ -264,6 +322,14 @@ int PlatFileRead(const char *name, void *buf, size_t size)
     int n = fread(buf, 1, size, f); fclose(f); return n;
 }
 
+int PlatFileRename(const char *from, const char *to)
+{
+    char a[320], b[320];
+    snprintf(a, sizeof a, "%s/%s", sOut, from);
+    snprintf(b, sizeof b, "%s/%s", sOut, to);
+    return rename(a, b);
+}
+
 int PlatFileWrite(const char *name, const void *buf, size_t size)
 {
     char path[320]; snprintf(path, sizeof path, "%s/%s", sOut, name);
@@ -300,6 +366,9 @@ int main(int argc, char **argv)
     sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGILL, &sa, NULL); sigaction(SIGFPE, &sa, NULL);
     PlatInit(argc, argv);
     CrashInit();
+    PortConfigLoad();
+    TestSettings();
+    PortStatsLoad();
     PortSaveInit();
     PortAudioInit();
     AgbMain();

@@ -41,6 +41,7 @@
 
 typedef struct { float x, y, z, u, v; } Vtx;
 typedef struct { s16 x, y; u16 slot; u8 flip, ui; } SQ;          // one 8x8 sprite tile, position before the eye shift
+#define BANKS 17                         // sprite palettes: the hardware's 16 and Spoink's own (PortSpoinkPalette)
 typedef struct { u8 used; u8 bank; u16 slot; u16 tile; u16 pad; u32 raw[8]; u16 pal[15]; u16 pad2; } AEnt;
 // mode 5: the fade quad (blended by evy). mode 0: drawn over what is there. 2: semi sprite tiles in a sprite buffer (they clear it: they hide the sprites under them).
 // 3: switch to the sprite buffer and clear it. 4: switch back to the picture.
@@ -91,7 +92,7 @@ static int GpucInitAll(int uProj)
     for (int y = 0; y < 8; y++)
         for (int x = 0; x < 8; x++)
             sMort[y * 8 + x] = (u8)((x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) | ((x & 4) << 2) | ((y & 4) << 3));
-    sTab = calloc(16384, sizeof(AEnt));
+    sTab = calloc(1024 * BANKS, sizeof(AEnt));
     sSq = malloc(MAXQ * sizeof(SQ));
     sVb = linearAlloc(MAXV * sizeof(Vtx));
     for (int i = 0; i < 3; i++) { sStageLayer[i] = linearAlloc(LTEXW * LTEX_H * 2); if (sStageLayer[i]) memset(sStageLayer[i], 0, LTEXW * LTEX_H * 2); }
@@ -165,7 +166,7 @@ static void Decode(unsigned slot, const u8 *src, const u16 *pal)
 
 static void AtlasReset(void)
 {
-    memset(sTab, 0, 16384 * sizeof(AEnt));
+    memset(sTab, 0, 1024 * BANKS * sizeof(AEnt));
     sNextSlot = 0;
     sStResets++;
 }
@@ -173,7 +174,7 @@ static void AtlasReset(void)
 static const u8 *sObjChr;                // sprite tile memory of the frame being built
 static int AtlasSlot(unsigned tile, unsigned bank)
 {
-    AEnt *e = &sTab[tile * 16 + bank];
+    AEnt *e = &sTab[tile * BANKS + bank];
     const u8 *src = sObjChr + (tile & 0x3FF) * 32;
     const u16 *pal = PpuPal565() + 0x100 + bank * 16;
     if (e->used && !memcmp(e->raw, src, 32) && !memcmp(e->pal, pal + 1, 30)) return e->slot;
@@ -227,7 +228,7 @@ static void BuildTiles(const PpuGpuFrame *f)
         int cols = sp->w >> 3, rows = sp->h >> 3;
         int hf = (sp->flags & SF_H) != 0, vf = (sp->flags & SF_V) != 0;
         int rowTiles = f->map1d ? cols : 32;
-        unsigned bank = (sp->palbase >> 4) & 15;
+        unsigned bank = (sp->palbase - 0x100u) >> 4;
         sSprFirst[i] = sNq;
         for (int tr = 0; tr < rows; tr++)
             for (int tc = 0; tc < cols; tc++) {

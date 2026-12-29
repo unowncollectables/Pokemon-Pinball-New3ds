@@ -15,6 +15,8 @@ typedef uint8_t u8;  typedef uint16_t u16; typedef unsigned int u32;
 typedef int8_t s8;   typedef int16_t s16;  typedef int s32;
 #endif
 
+#include "port_shared.h"
+
 #define GBA_W 240
 #define GBA_H 160
 
@@ -24,7 +26,7 @@ extern u8 gGbaVram[0x18000];
 extern u8 gGbaOam[0x400];
 extern u8 gGbaIo[0x400];
 extern u8 gGbaSram[0x10000];
-void PpuNoteTileWrite(const void *dest, const void *src, u32 bytes);
+void PpuNoteTileWrite(const void *dest, const void *src, u32 bytes, u32 site);
 void PpuLightReset(void);
 extern u8 gGbaEwram[], gGbaEwramEnd[], gGbaIwram[], gGbaIwramEnd[];
 
@@ -83,7 +85,7 @@ extern int gPpuGpuCompose;             // set by the platform: 0 off, 1 describe
 void PpuGpuSetStage(u16 *layer[3], u16 *band);   // linear-memory RGBA5551 staging: three layers of LTEXW x 512, the band 256 x 256
 const PpuGpuFrame *PpuGpuFrameGet(void);         // NULL: this frame is not eligible, the CPU picture is the frame
 const u16 *PpuGpuLayerStage(int n, int *rowLo, int *rowHi);   // layer n (1-3): NULL when unchanged, else rows [rowLo,rowHi) (multiples of 8) are new
-const u16 *PpuPal565(void);
+const u16 *PpuPal565(void);              // 256 background colours, 256 sprite colours, then Spoink's own 16
 
 // ---- Frame timing (perf.c) ---------------------------------------------
 enum { PERF_PPU, PERF_BLIT, PERF_VSYNC, PERF_SOUND, PERF_GPU, PERF_GPUC, PERF_N };   // PERF_GPU: building and submitting the presenter's GPU frame; PERF_GPUC: the CPU time of the GPU compose (0 when the CPU composes)
@@ -96,6 +98,9 @@ void PerfFrameEnd(void);               // once per presented frame; logs every P
 // ---- Audio -----------------------------------------------------------
 void PortAudioInit(void);
 void PortAudioFrame(void);             // called once per video frame
+enum { UI_SOUND_NONE, UI_SOUND_MOVE, UI_SOUND_SET, UI_SOUND_OPEN, UI_SOUND_CLOSE, UI_SOUND_NO };
+void PortUiSound(int which);           // the settings panel's own small sounds
+void PortUiAudioFrame(void);           // instead of the game's sound while the panel has stopped the game
 
 // ---- Save ------------------------------------------------------------
 void PortSaveInit(void);
@@ -103,7 +108,55 @@ void PortSaveMarkDirty(void);
 void PortSaveTick(void);               // flushes a dirty save once writes go quiet
 void PortSaveFlushNow(void);
 #define PORT_SAVE_NAME "pinball.sav"
+#define PORT_BACKUPS 5                 // pinball.sav.bak1 (newest) to .bak5
+int  PortSaveBackup(int n, unsigned char *image);   // reads backup n (32 KB); 0 if there is none
+int  PortSaveRestore(int n);           // 1: backup n is the save now, the game has to read it again (PORT_REQ_RELOAD)
 
+// ---- Files written in the background (files.c) -------------------------
+int  PortFileBg(const char *name, const void *buf, size_t size, int *result);
+void PortFileTick(void);
+void PortFileSync(void);
+
+// ---- Settings (config.c) -----------------------------------------------
+typedef struct {
+    int controls;                      // 0 the port's (L and R flip), 1 the GBA's buttons
+    int circle;                        // circle pad on a table: 0 nudges it, 1 is a second D-pad
+    int touch;                         // 1 = touch flippers and plunger
+    int depth;                         // 3D effect: 0 soft, 1 normal, 2 strong
+    int fps;                           // 1 = show the frame rate
+    int battery;                       // battery sign: 0 never, 1 when it runs low, 2 always
+} PortConfig;
+extern PortConfig gCfg;
+void PortConfigLoad(void);
+void PortConfigChanged(void);          // something changed: write it soon
+void PortConfigTick(void);
+void PortConfigFlushNow(void);
+
+// ---- Input (input.c) ---------------------------------------------------
+enum { PAD_A = 1, PAD_B = 2, PAD_SELECT = 4, PAD_START = 8, PAD_RIGHT = 16, PAD_LEFT = 32, PAD_UP = 64, PAD_DOWN = 128,
+       PAD_R = 256, PAD_L = 512, PAD_X = 1024, PAD_Y = 2048, PAD_ZL = 1 << 12, PAD_ZR = 1 << 13,
+       PAD_CRIGHT = 1 << 14, PAD_CLEFT = 1 << 15, PAD_CUP = 1 << 16, PAD_CDOWN = 1 << 17, PAD_TOUCH = 1 << 18 };
+typedef struct { u32 held, down; int touch, tx, ty; } PortPad;     // down: pressed since the last frame
+u16  PortInputFrame(const PortPad *p);
+void PortInputHold(void);              // what is held now stays hidden from the game until it is let go
+
+// ---- Settings panel (panel.c): the bottom screen, with the game stopped ------
+void PanelOpen(void);
+int  PanelActive(void);
+void PanelStep(const PortPad *p);      // one frame of it: input and drawing
+
+// ---- Statistics (stats.c) ----------------------------------------------
+typedef struct {
+    u32 magic, seconds[2], games[2], balls, catches, hatches, evolutions, bonusStages, longestBall, spare[5];
+    u8 recent[8];                      // the last species caught, newest first; 255 = none
+    u32 check;
+} PortStats;
+extern PortStats gStats;
+void PortStatsLoad(void);
+void PortStatsTick(void);
+void PortStatsFlushNow(void);
+
+extern int gPortField, gPortLastMain;
 // ---- Game state the port reads (generated into the game tree by tools/prepare.py: port_game.c) ----
 int  PortGamePauseState(void);         // -1 not on a table, 0 playing, 1 paused, 2 playing but START is ignored right now
 enum { PORT_REC_CAUGHT, PORT_REC_SEEN, PORT_REC_DEXTOTAL,
@@ -127,7 +180,13 @@ void CrashFatal(const char *fmt, ...) __attribute__((noreturn));
 // ---- Platform --------------------------------------------------------
 void PlatInit(int argc, char **argv);
 int  PlatPump(void);                   // 0 = quit requested
-u16  PlatKeys(void);                   // GBA KEYINPUT bit layout, 1 = pressed
+void PlatPad(PortPad *p);              // the buttons and the touch screen as of the last PlatPump
+int  PlatBattery(int *level, int *charging);   // level 0 (empty) to 5 (full); returns 0 when unknown
+// A helper thread for slow file work: one job at a time.
+int  PlatBgStart(void (*fn)(void *), void *arg);   // 0 = no such thread, the caller runs it itself
+int  PlatBgDone(void);
+void PlatBgWait(void);
+int  PlatFileRename(const char *from, const char *to);   // replaces `to`; 0 on success
 void PlatPresent(const u16 *fb);       // GBA_W x GBA_H RGB565
 void PlatPresentTall(const u16 *fb, const u16 *right);   // GBA_W x TALL_H RGB565; right = the right eye's rows 0-239, or NULL
 int  PlatDepth(void);
@@ -147,9 +206,13 @@ extern int gPortGpuActiveMode;        // initialized table renderer, or '?' befo
 #define MENU_VIEW_RIGHT 156                // the view button and the menu size button share a row
 #define MENU_SIZE_LEFT 164
 #define MENU_VIEW_TOP 150
-#define MENU_GPU_TOP 176
+#define MENU_SET_TOP 176                    // the settings button
 #define MENU_VIEW_HEIGHT 20
-#define MENU_GPU_HEIGHT 28
+#define MENU_SET_HEIGHT 28
+void LayoutPanel(int open);           // the settings panel takes the bottom screen, or gives it back
+int  LayoutPanelOpen(void);
+void LayoutPanelDirty(void);          // the panel was drawn again
+void LayoutStatusTick(void);          // once per frame: battery sign, frame rate and the "paused" hint
 int  LayoutMenuActive(void);          // a menu or bonus screen is showing (the bottom screen is the settings panel)
 void LayoutMenuRefresh(void);         // repaint the menu panels after a setting changed
 extern int gPortView;                 // 0 = 1:1 with side panels, 1 = zoomed and following the ball

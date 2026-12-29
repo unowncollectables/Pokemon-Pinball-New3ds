@@ -69,7 +69,7 @@ fi
 echo "Decompilation rebuilt: identical to your ROM"
 
 # Re-adapt the tree (and recompile everything) only when the recipe changed.
-KEY=$( { lock pokepinballrs_commit; cat "$ROOT/tools/prepare.py" "$ROOT/game.mk"; } | sha1sum | cut -d' ' -f1)
+KEY=$( { lock pokepinballrs_commit; cat "$ROOT/tools/prepare.py" "$ROOT/game.mk" "$ROOT"/port/game/*.c "$ROOT/port/include/port_shared.h"; } | sha1sum | cut -d' ' -f1)
 if [ "$(cat "$ROOT/build/.prepared" 2>/dev/null)" != "$KEY" ] || [ ! -d "$ROOT/build/game" ]; then
   echo "Adapting the game tree for the port"
   rm -rf "$ROOT/build/obj-3ds" "$ROOT/build/.prepared"

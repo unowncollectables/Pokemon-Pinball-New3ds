@@ -270,6 +270,43 @@ void PortAudioAfterMix(void)
 
 void PortAudioFrame(void) { RecoverBgm(); }
 
+// ---- the settings panel ------------------------------------------------------------------------------------------------
+// The panel stops the game, and with it the game's sound. Its own small sounds are made here: two soft notes at most.
+// The last sample of the game's sound is let down gently, so stopping it does not click.
+static int sUiNote[2], sUiLeft, sUiLen;
+static u32 sUiPhase;
+void PortUiSound(int which)
+{
+    static const short note[6][3] = { { 0, 0, 0 }, { 880, 880, 1 }, { 988, 1319, 3 }, { 659, 988, 4 }, { 988, 659, 4 }, { 220, 196, 5 } };
+    sUiNote[0] = note[which][0]; sUiNote[1] = note[which][1];
+    sUiLeft = sUiLen = note[which][2] * OUT_SPF;
+}
+
+void PortUiAudioFrame(void)
+{
+    static s32 tailL, tailR;
+    if (sOut[OUT_SPF * 2 - 2] || sOut[OUT_SPF * 2 - 1]) { tailL = sOut[OUT_SPF * 2 - 2]; tailR = sOut[OUT_SPF * 2 - 1]; }
+    for (int i = 0; i < OUT_SPF; i++) {
+        s32 v = 0;
+        if (sUiLeft > 0) {
+            int f = sUiNote[sUiLeft * 2 > sUiLen ? 0 : 1];
+            sUiPhase += (u32)(((unsigned long long)f << 32) / OUT_RATE);
+            s32 t = (s32)(sUiPhase >> 16) - 32768;                    // a triangle wave, fading out
+            if (t < 0) t = -t;
+            v = (t - 16384) / 5;
+            v = (s32)((long long)v * sUiLeft / sUiLen);
+            sUiLeft--;
+        }
+        tailL -= tailL / 64; tailR -= tailR / 64;
+        if (tailL > -64 && tailL < 64) tailL = 0;
+        if (tailR > -64 && tailR < 64) tailR = 0;
+        sOut[i * 2] = (s16)(v + tailL * 7 / 8);
+        sOut[i * 2 + 1] = (s16)(v + tailR * 7 / 8);
+    }
+    PlatAudioQueue(sOut, OUT_SPF, OUT_RATE);
+    sOut[OUT_SPF * 2 - 2] = sOut[OUT_SPF * 2 - 1] = 0;                // the tail carries on by itself from here
+}
+
 // For the headless test: point every playing music track at nothing. Returns how many it broke.
 int PortAudioTestBreak(void)
 {
