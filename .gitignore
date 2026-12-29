@@ -4,3 +4,4 @@ out/
 *.elf
 *.gba
 *.sav
+__pycache__/
