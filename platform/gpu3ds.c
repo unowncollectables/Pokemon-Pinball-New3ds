@@ -310,7 +310,8 @@ void GpuPresentTall(const u16 *tall, const u16 *right)
     if (!gPortView) {
         // whole table 1:1: rows 0-239 on the top screen at x 80, rows 240-479 on the bottom one at x 40
         top[nt++] = (Draw){ tallTex, 0, sNV, 6 };  Quad(80, 0, 320, 240, 0, 0, 240.0f / W, 240.0f / H);
-        bot[nb++] = (Draw){ tallTex, 0, sNV, 6 };  Quad(40, 0, 280, 240, 0, 240.0f / H, 240.0f / W, 480.0f / H);
+        if (!LayoutPanelOpen()) bot[nb++] = (Draw){ tallTex, 0, sNV, 6 };
+        Quad(40, 0, 280, 240, 0, 240.0f / H, 240.0f / W, 480.0f / H);
         if (right) { topR[ntr++] = (Draw){ rightTex, 0, sNV, 6 }; Quad(80, 0, 320, 240, 0, 0, 240.0f / W, 240.0f / HR); }
     } else {
         // following view: 4/3 scale, output row y shows board row (r0x16 + 12 y) / 16. At rest the picture is sampled
@@ -324,7 +325,8 @@ void GpuPresentTall(const u16 *tall, const u16 *right)
         top[nt++] = (Draw){ tallTex, moving, sNV, 6 };  Quad(40, 0, 360, 240, ru0, v0 / H, ru1, (v0 + 180.0f) / H);
         // bottom screen starts gPortSeam output rows further on
         float b0 = rt + 180.0f + gPortSeam * 0.75f + 0.125f + eps;
-        bot[nb++] = (Draw){ tallTex, moving, sNV, 6 };  Quad(0, 0, 320, 240, ru0, b0 / H, ru1, (b0 + 180.0f) / H);
+        if (!LayoutPanelOpen()) bot[nb++] = (Draw){ tallTex, moving, sNV, 6 };   // the settings panel is part of the art
+        Quad(0, 0, 320, 240, ru0, b0 / H, ru1, (b0 + 180.0f) / H);
         if (right) {
             // the right eye exists for board rows 0-239 only; below that both eyes see the flat picture
             int split = (int)((239.5f - rt) / 0.75f + 0.999f);

@@ -30,6 +30,7 @@ void PortUpdateTall(int on, int field, int ballY)
     static int off = -1;
     if (off < 0) off = getenv("PORT_NOTALL") != NULL;      // test switch: always the original picture
     gPortTall = on != 0 && !off;
+    if (!on) gSnapTall = 0;                                // the opening movie never takes a new snapshot of its sprites
 }
 
 void PortOamClear(void)

@@ -222,6 +222,29 @@ int PortBgmRestart(void)
 """
 
 
+# ---------------------------------------------------------------------------
+# The port's own controls, settings and statistics: port/game/*.c is our code,
+# compiled in the game tree because it needs the game's types. The game calls
+# it from a handful of places.
+# ---------------------------------------------------------------------------
+def port_play(p):
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "port")
+    for fn in sorted(os.listdir(os.path.join(here, "game"))):
+        shutil.copy(os.path.join(here, "game", fn), p("src", fn))
+    shutil.copy(os.path.join(here, "include", "port_shared.h"), p("include", "port_shared.h"))
+    g = p("src/all_board_pinball_game_main.c")
+    rsub(g, r"^(\s*)(gPinballGameStateFuncs\[gMain\.subState\]\(\);)", r"\1PortGameBefore();\n\1\2\n\1PortGameAfter();")
+    rsub(g, r"\((\w+) == JOY_HELD\(\1\)\)", r"(PortActionHeld(i, \1, gMain.heldKeys))")
+    rsub(g, r"\A", "void PortGameBefore(void);\nvoid PortGameAfter(void);\nint PortActionHeld(int action, unsigned mask, unsigned held);\n")
+    # DX mode switches a sprite off before the first table has set the sprite list up. The GBA shrugs off an access
+    # to address 0 and thereabouts; here it would be a crash.
+    rsub(g, r"(gMain\.fieldSpriteGroups)(\[FIELD_SG_HATCH_MON_ENTITY\]->active = FALSE;)", r"if (\1) \1\2")
+    m = p("src/main.c")
+    rsub(m, r"gMain\.mainState = STATE_INTRO;", "gMain.mainState = PortBootState();")
+    rsub(m, r"^(\s*)ReadKeys\(\);", r"\1ReadKeys();\n\1PortLoopRequests();")
+    rsub(m, r"\A", "int PortBootState(void);\nvoid PortLoopRequests(void);\n")
+
+
 def tall_patches(p):
     g = p("include/global.h")
     rsub(g, r"^#endif // GUARD_GLOBAL_H", """/* ---- port: tall table ---- */
@@ -230,6 +253,7 @@ void PortOamYSet(void *o, int v);
 void PortOamYAdd(void *o, int v);
 void PortOamYSub(void *o, int v);
 #define PORT_WB 2048
+void PortSpoinkPalette(const void *cave, const void *spoink);
 #define PORT_CYO (gPortTall ? -PORT_WB : gCurrentPinballGame->cameraYOffset)
 #define PORT_CBY (gPortTall ? -PORT_WB : gCurrentPinballGame->cameraBaseY)
 #define PORT_CSO (gPortTall ? 0 : gCurrentPinballGame->cameraScrollOffset)
@@ -239,7 +263,7 @@ void PortOamYSub(void *o, int v);
 #define PORT_LO(n) (gPortTall ? PORT_WB + (n) : (n))
 #endif // GUARD_GLOBAL_H""")
 
-    total_y = 0
+    total_y = spoink = 0
     for fn in sorted(os.listdir(p("src"))):
         if not fn.endswith(".c"):
             continue
@@ -263,8 +287,19 @@ void PortOamYSub(void *o, int v);
         num = r"(?:0[xX][0-9a-fA-F]+|\d+)"
         t = re.sub(r"(gCurrentPinballGame->cameraYViewport\s*[<>]\s*" + num + r")", r"(gPortTall || \1)", t)
         t = re.sub(r"(\b" + num + r"\s*<\s*gCurrentPinballGame->cameraYViewport\b)", r"(gPortTall || \1)", t)
+        # the lamps are only drawn while the camera is near them, too
+        if fn.endswith("_board_indicators.c"):
+            t = re.sub(r"(gCurrentPinballGame->hudSpriteBaseY\s*[<>]=?\s*" + num + r")", r"(gPortTall || \1)", t)
+        # the egg cave and Spoink take turns with one palette, by camera position: tell the port both
+        if "PAL_IX_SPOINK" in t:
+            dma = r"DmaCopy16\(3,\s*([^;]*?),\s*OBJ_PLTT_SLOT\(%s\)[^;]*;"
+            t, k = re.subn(dma % "PAL_IX_HATCH_EGG" + r"(\s*\}\s*else\s*\{\s*)" + dma % "PAL_IX_SPOINK",
+                           lambda m: f"PortSpoinkPalette({m.group(1)}, {m.group(3)});\n        " + m.group(0), t)
+            spoink += k
         if t != t0:
             write(path, t)
+    if spoink != 2:
+        die(f"Spoink palette: {spoink} places instead of 2")
     if total_y < 250:
         die(f"sprite Y rewrite matched only {total_y} places")
 
@@ -309,6 +344,7 @@ void PortOamYSub(void *o, int v);
     }
 #endif
 """)
+    port_play(p)
     rsub(p("src/main.c"), r"\A", "void PortOamCopy(void);\nvoid PortUpdateTall(int on, int field, int ballY);\nextern int gPortGameState;\nvoid LayoutStats(unsigned lo, unsigned hi, int lives, int coins);\nvoid LayoutEvents(int catches, int evolutions);\n")
     rsub(p("src/main.c"), r"^(\s*)gMainFuncs\[gMain.mainState\]\(\);",
          r"\1gPortGameState = gMain.mainState;\n\1PortUpdateTall((gMain.mainState == STATE_GAME_MAIN || gMain.mainState == STATE_GAME_IDLE) && gMain.selectedField <= FIELD_SAPPHIRE, gMain.selectedField, ((gMain.mainState == STATE_GAME_MAIN || gMain.mainState == STATE_GAME_IDLE) && gCurrentPinballGame && gCurrentPinballGame->ball) ? gCurrentPinballGame->ball->positionQ0.y : -1);\n\1if ((gMain.mainState == STATE_GAME_MAIN || gMain.mainState == STATE_GAME_IDLE) && gCurrentPinballGame) { LayoutStats(gCurrentPinballGame->scoreLo, gCurrentPinballGame->scoreHi, gCurrentPinballGame->numLives, gCurrentPinballGame->coins); LayoutEvents(gCurrentPinballGame->bonusCatchCount, gCurrentPinballGame->bonusMonEvoCount); }\n\1gMainFuncs[gMain.mainState]();")

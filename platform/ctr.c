@@ -139,7 +139,8 @@ static void BlitColsDim(u16 *fb, int panelW, const u16 *img, int c0, int c1, int
 int PlatDepth(void)
 {
     float v = osGet3DSliderState();
-    return v < 0.03f ? 0 : (int)(v * 256.0f);
+    static const int strength[3] = { 144, 256, 384 };    // the 3D EFFECT setting: soft, normal, strong
+    return v < 0.03f ? 0 : (int)(v * strength[gCfg.depth]);
 }
 
 void PlatPresentTall(const u16 *src, const u16 *right)
@@ -191,10 +192,6 @@ void PlatPresentTall(const u16 *src, const u16 *right)
     PerfAdd(PERF_VSYNC, PlatTicksUs() - t1);
 }
 
-static void SaveView(void);
-static void WriteView(void);
-static int sViewSaveAt;                        // frame number at which view.cfg is written (0 = nothing pending)
-
 // ---- second thread -----------------------------------------------------
 static Thread sWorker;
 static LightEvent sGo, sDone;
@@ -234,75 +231,86 @@ int PlatJobStart(void (*fn)(void *), void *arg)
 void PlatJobWait(void) { LightEvent_Wait(&sDone); }
 
 // ---- input -------------------------------------------------------------
-static u16 sKeys;
-
-static void CycleGpuMode(int dir)
-{
-    char next = '0' + (gPortGpuMode - '0' + dir + 4) % 4;
-    if (PlatFileWrite("gpu.cfg", &next, 1) != 1) {
-        PlatLog("gpu: could not save renderer setting");
-        return;
-    }
-    gPortGpuMode = next;
-    LayoutMenuRefresh();
-}
-
-static void ToggleView(void)
-{
-    if (!LayoutViewSwitch()) gPortView ^= 1;      // on a table a short fade carries the switch and flips the view
-    SaveView();
-    LayoutMenuRefresh();
-}
-
-static void ToggleMenuSize(void)
-{
-    gPortMenuSharp ^= 1;
-    SaveView();
-    LayoutMenuRefresh();
-}
-
-u16 PlatKeys(void) { return sKeys; }
+static PortPad sPad;
 
 int PlatPump(void)
 {
+    static const struct { u32 key, pad; } map[] = {
+        { KEY_A, PAD_A }, { KEY_B, PAD_B }, { KEY_X, PAD_X }, { KEY_Y, PAD_Y }, { KEY_SELECT, PAD_SELECT }, { KEY_START, PAD_START },
+        { KEY_DRIGHT, PAD_RIGHT }, { KEY_DLEFT, PAD_LEFT }, { KEY_DUP, PAD_UP }, { KEY_DDOWN, PAD_DOWN },
+        { KEY_L, PAD_L }, { KEY_R, PAD_R }, { KEY_ZL, PAD_ZL }, { KEY_ZR, PAD_ZR }, { KEY_TOUCH, PAD_TOUCH },
+        { KEY_CPAD_RIGHT, PAD_CRIGHT }, { KEY_CPAD_LEFT, PAD_CLEFT }, { KEY_CPAD_UP, PAD_CUP }, { KEY_CPAD_DOWN, PAD_CDOWN },
+    };
     if (!aptMainLoop()) return 0;
     hidScanInput();
-    if (sViewSaveAt && (int)gPortFrame >= sViewSaveAt) { sViewSaveAt = 0; WriteView(); }
-    if (hidKeysDown() & KEY_Y) ToggleView();
-    u32 k = hidKeysHeld();
-    if (LayoutMenuActive()) {
-        if (hidKeysDown() & KEY_TOUCH) {
-            touchPosition t; hidTouchRead(&t);
-            if (t.py >= MENU_VIEW_TOP && t.py < MENU_VIEW_TOP + MENU_VIEW_HEIGHT) {
-                if (t.px >= MENU_BUTTON_LEFT && t.px < MENU_VIEW_RIGHT) ToggleView();
-                if (t.px >= MENU_SIZE_LEFT && t.px < MENU_BUTTON_RIGHT) ToggleMenuSize();
-            }
-            if (t.px >= MENU_BUTTON_LEFT && t.px < MENU_BUTTON_RIGHT && t.py >= MENU_GPU_TOP && t.py < MENU_GPU_TOP + MENU_GPU_HEIGHT)
-                CycleGpuMode(1);
-        }
-        if (k & KEY_SELECT) {
-            if (hidKeysDown() & KEY_DRIGHT) CycleGpuMode(1);
-            if (hidKeysDown() & KEY_DLEFT) CycleGpuMode(-1);
-        }
+    const u32 held = hidKeysHeld(), down = hidKeysDown();
+    sPad.held = sPad.down = 0;
+    for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++) {
+        if (held & map[i].key) sPad.held |= map[i].pad;
+        if (down & map[i].key) sPad.down |= map[i].pad;
     }
-    if ((k & KEY_SELECT) && gPortView) {    // SELECT + up/down: tune how many table rows hide behind the gap between the screens
-        if ((hidKeysDown() & KEY_DUP) && gPortSeam < 24) { gPortSeam++; SaveView(); }
-        if ((hidKeysDown() & KEY_DDOWN) && gPortSeam > 0) { gPortSeam--; SaveView(); }
-    }
-    u16 g = 0;
-    if (k & KEY_A) g |= 1 << 0;
-    if (k & KEY_B) g |= 1 << 1;
-    if (k & KEY_SELECT) g |= 1 << 2;
-    if (k & KEY_START) g |= 1 << 3;
-    if (k & (KEY_DRIGHT | KEY_CPAD_RIGHT)) g |= 1 << 4;
-    if (k & (KEY_DLEFT | KEY_CPAD_LEFT)) g |= 1 << 5;
-    if (k & (KEY_DUP | KEY_CPAD_UP)) g |= 1 << 6;
-    if (k & (KEY_DDOWN | KEY_CPAD_DOWN)) g |= 1 << 7;
-    if (k & (KEY_R | KEY_ZR)) g |= 1 << 8;
-    if (k & (KEY_L | KEY_ZL)) g |= 1 << 9;
-    sKeys = g;
+    sPad.touch = (held & KEY_TOUCH) != 0;
+    if (sPad.touch) { touchPosition t; hidTouchRead(&t); sPad.tx = t.px; sPad.ty = t.py; }
     return 1;
 }
+
+void PlatPad(PortPad *p) { *p = sPad; }
+
+int PlatBattery(int *level, int *charging)
+{
+    static int state;                             // 0 not tried, 1 service open, -1 not there
+    if (!state) state = R_SUCCEEDED(ptmuInit()) ? 1 : -1;
+    u8 l = 0, c = 0;
+    if (state < 0 || R_FAILED(PTMU_GetBatteryLevel(&l)) || R_FAILED(PTMU_GetBatteryChargeState(&c))) return 0;
+    *level = l > 5 ? 5 : l;
+    *charging = c != 0;
+    return 1;
+}
+
+// ---- helper thread for files -----------------------------------------------
+// On the game's own core at a lower priority: it runs while the game waits for the screen, and most of its time is
+// spent waiting for the SD card anyway.
+static Thread sBgThread;
+static LightEvent sBgGo, sBgDone;
+static void (*sBgFn)(void *);
+static void *sBgArg;
+static int sBgState;                              // 0 untried, 1 running, -1 unavailable
+static volatile int sBgQuit, sBgIdle = 1;
+
+static void BgMain(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        LightEvent_Wait(&sBgGo);
+        if (sBgQuit) return;
+        sBgFn(sBgArg);
+        __dmb();
+        sBgIdle = 1;
+        LightEvent_Signal(&sBgDone);
+    }
+}
+
+int PlatBgStart(void (*fn)(void *), void *arg)
+{
+    if (!sBgState) {
+        LightEvent_Init(&sBgGo, RESET_ONESHOT);
+        LightEvent_Init(&sBgDone, RESET_STICKY);
+        s32 prio = 0x30;
+        svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+        sBgThread = threadCreate(BgMain, NULL, 32 * 1024, prio < 0x3E ? prio + 1 : prio, -2, false);
+        sBgState = sBgThread ? 1 : -1;
+        if (!sBgThread) PlatLog("file thread: unavailable, saves are written between frames");
+    }
+    if (sBgState < 0) return 0;
+    sBgFn = fn; sBgArg = arg;
+    LightEvent_Clear(&sBgDone);
+    sBgIdle = 0;
+    __dmb();
+    LightEvent_Signal(&sBgGo);
+    return 1;
+}
+int PlatBgDone(void) { return sBgIdle; }
+void PlatBgWait(void) { if (!sBgIdle) LightEvent_Wait(&sBgDone); }
 
 // ---- audio -------------------------------------------------------------
 #define NBUF 8
@@ -388,6 +396,17 @@ static int ReplaceSave(const char *path, const char *tmp, size_t size)
     return rename(tmp, path);
 }
 
+int PlatFileRename(const char *from, const char *to)
+{
+    char a[160], b[160];
+    snprintf(a, sizeof a, DATA_DIR "/%s", from);
+    snprintf(b, sizeof b, DATA_DIR "/%s", to);
+    struct stat info;
+    if (stat(a, &info) != 0) return -1;
+    remove(b);                                      // the 3DS filesystem does not replace files by renaming
+    return rename(a, b);
+}
+
 int PlatFileWrite(const char *name, const void *buf, size_t size)
 {
     char path[160], tmp[168];
@@ -408,8 +427,6 @@ int PlatFileWrite(const char *name, const void *buf, size_t size)
     return (int)n;
 }
 
-static void WriteView(void) { char v[3] = { gPortView ? '1' : '0', (char)('A' + gPortSeam), gPortMenuSharp ? 'S' : 'L' }; PlatFileWrite("view.cfg", v, 3); }
-static void SaveView(void) { sViewSaveAt = (int)gPortFrame + 90; }   // after the buttons have rested for 1.5 s, so a press never stalls a frame
 
 void PlatLog(const char *fmt, ...)
 {
@@ -428,7 +445,14 @@ static aptHookCookie sAptCookie;
 void PlatShutdown(void)
 {
     aptUnhook(&sAptCookie);
-    if (sViewSaveAt) { sViewSaveAt = 0; WriteView(); }
+    if (sBgState == 1) {                            // the file helper has nothing left to do (PortSystemSuspend waited for it)
+        PlatBgWait();
+        sBgQuit = 1;
+        LightEvent_Signal(&sBgGo);
+        if (R_SUCCEEDED(threadJoin(sBgThread, 1000000000ULL))) threadFree(sBgThread);
+        sBgState = -1;
+    }
+    ptmuExit();
     // The drawing helper on core 2 is told to finish and waited for (at most a second), so it never runs during exit.
     if (sWorkerState == 1) {
         sQuit = 1;
@@ -490,7 +514,6 @@ static void OnApt(APT_HookType hook, void *param)
     switch (hook) {
     case APTHOOK_ONSUSPEND: case APTHOOK_ONSLEEP: case APTHOOK_ONEXIT:
         PortSystemSuspend();
-        if (sViewSaveAt) { sViewSaveAt = 0; WriteView(); }
         GpuSuspendNote();                           // the GPU presenter has been running fine: no SAFE BOOT if the console never wakes
         break;
     case APTHOOK_ONRESTORE: case APTHOOK_ONWAKEUP:
@@ -522,7 +545,6 @@ void PlatInit(int argc, char **argv)
         gPortGpuMode = gPortGpuStarted = mode;
         if (mode == '0') gPortGpuActiveMode = '0';
     }
-    { char v[3] = { 0, 0, 0 }; int n = PlatFileRead("view.cfg", v, 3); if (n >= 1) gPortView = v[0] == '1'; if (n >= 2 && v[1] >= 'A' && v[1] <= 'A' + 24) gPortSeam = v[1] - 'A'; if (n >= 3) gPortMenuSharp = v[2] == 'S'; }
     ClearTop();
     AudioInit();
     aptHook(&sAptCookie, OnApt, NULL);
@@ -536,7 +558,6 @@ int main(int argc, char **argv)
     CrashInit();
     PlatLog("Pokemon Pinball R&S 3DS port");
     PlatLog("build %s", PORT_BUILD_ID);
-    PlatLog("L/R or ZL/ZR flippers, A/B, START");
     {
         bool n3 = false;
         APT_CheckNew3DS(&n3);
@@ -544,6 +565,8 @@ int main(int argc, char **argv)
                 (unsigned)(linearSpaceFree() >> 10));
         PlatLog("perf lines below: fps, frame time, then ms per frame spent in game / ppu / blit / sound / idle (waiting for vsync)");
     }
+    PortConfigLoad();
+    PortStatsLoad();
     PortSaveInit();
     PortAudioInit();
     AgbMain();

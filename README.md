@@ -1,4 +1,4 @@
-# Pokémon Pinball: Ruby & Sapphire — New 3DS port (work in progress)
+# Pokémon Pinball: Ruby & Sapphire — New 3DS port
 
 A native New 3DS port built on the [pret/pokepinballrs](https://github.com/pret/pokepinballrs)
 decompilation. This repository contains **only original port code**: a GBA
@@ -18,7 +18,9 @@ or other Nintendo material. You need your own dump of the US ROM
 | `port/src/layout.c` | Arranges the tall picture on the two screens: side panels (1:1) or zoomed view that follows the ball; the wordmark is drawn in code |
 | `port/src/tall.c` | Tall-table support: wide sprite Y tracking and the OAM snapshot |
 | `port/src/audio.c` | Audio output: picks up the engine's samples, synthesises the Game Boy tone channels |
-| `port/src/save.c`, `crash.c` | Save file and crash logger |
+| `port/src/save.c`, `files.c`, `crash.c` | Save file with its backups, background file writing, crash logger |
+| `port/src/panel.c`, `config.c`, `input.c`, `stats.c` | The settings panel, the settings file, the control schemes, the player's statistics |
+| `port/game/port_play.c` | Our own code that is compiled with the game: restart, quit, extras, Pokédex list, save checks |
 | `platform/ctr.c` | 3DS front end (libctru) |
 | `cia/` | HOME Menu installer settings and our own banner |
 | `platform/headless.c` | Test front end: scripted input, frame and audio dumps |
@@ -42,7 +44,9 @@ After running the build script, build the headless runner with
 (requires `gcc-arm-linux-gnueabihf`). Run `python3 scripts/check_gameplay.py` with
 `qemu-arm` installed, or pass `--qemu qemu-arm-static`. The check plays both tables
 in both layouts, triggers the game's bonus entry and return routines in the
-headless build, and checks screen dumps and follow-camera movement.
+headless build, and checks screen dumps and follow-camera movement. It also saves and
+continues a game, recovers one from a backup, changes settings, restarts a table from the
+settings panel and plays a long automatic game with every extra on.
 
 ## Build numbers
 
@@ -59,11 +63,42 @@ Both screens are filled: our own code-drawn panels (Ruby red, Sapphire blue) sit
 headless build: `PORT_NOTALL=1` draws the original 240x160 picture,
 `PORT_DEPTH=0..256` simulates the 3D slider (the right eye is dumped as `_topR.ppm`), `PORT_VIEW=1` and `PORT_LAYOUTDUMP=1` dump the two panel images, `PORT_NOTHREAD=1` draws on one thread, `PORT_NOCACHE=1` skips the background layer cache, `PORT_MENU_SHARP=1` shows menus pixel for pixel, `PORT_TEST_VIEWSWITCH=n` presses Y at frame n.
 
+## Controls
+
+| | New 3DS controls (default) | Original controls |
+| --- | --- | --- |
+| Flippers | L / ZL and R / ZR (D-pad left and A work too) | as set in the game's own options |
+| Launch the ball | hold and release R, ZR or A | A |
+| Push the table | Circle Pad left, right, up | L, R (as in the game's options) |
+| Pause | START | START |
+| Switch the table view | Y | Y |
+| Settings | X in the menus or while paused | the same |
+
+Touch flippers can be switched on: the left and right side of the touch screen flip, and holding and
+letting go launches the ball.
+
+## Settings
+
+Press X in a menu, or START and then X during a game. L and R change the page, and everything works by
+touch as well. The game stands still while the panel is open.
+
+- **Play**: start the table again without going through the menus, quit to the title, skip or play the opening movie.
+- **Keys**: control scheme, Circle Pad, touch flippers.
+- **Screen**: table view, how many table rows hide behind the hinge in the following view, menu size, strength of
+  the 3D effect, battery sign (when low, always, never), frame rate, and what draws the picture.
+- **Stats**: games, time, balls, longest ball, catches, eggs, evolutions and bonus stages, counted by the port.
+- **Dex**: every entry with where to find it on each table, or only the missing or caught ones. Names appear once seen.
+- **Extras**: what the game's e-Reader cards unlocked (special guests, more encounters, DX mode, the ruin area), for the
+  next new game, and any bonus stage straight from the title screen. The game keeps no scores for DX mode and the ruin area.
+- **Saves**: the last five sessions that changed the save, each can be loaded from the title screen.
+
 ## On the console
 
-Files live in `sdmc:/3ds/pinball-rs/`: `pinball.sav`, `pinball.sav.bak` (the previous
-complete save), `log.txt`, and `crash.txt` if something goes wrong. If the main
-save is missing or incomplete, the port loads the backup and rewrites the main save.
+Files live in `sdmc:/3ds/pinball-rs/`: `pinball.sav`, `pinball.sav.bak` (the previous complete save),
+`pinball.sav.bak1` to `.bak5` (one per session that changed the save, newest first), `settings.cfg`,
+`stats.dat`, `gpu.cfg`, `log.txt`, and `crash.txt` if something goes wrong. If the main save is missing or damaged,
+the port loads the newest good backup and says so in `log.txt`. A save from the original cartridge (`.sav`, 32 KB or larger)
+works when copied there as `pinball.sav`. Files are written in the background, so saving does not stall the game.
 
 Pressing HOME, closing the lid or quitting writes any pending save and view setting to the SD card
 first. Coming back from the HOME Menu or sleep, a table in play (or a bonus stage) is paused the way a
@@ -75,6 +110,10 @@ that was the music, the same song starts again from its beginning (at most once 
 it gives up after 3 restarts in 10 seconds). `log.txt` gets an `audio: bad track pointer` line, the
 broken track's bytes once per session, and `audio: restarted music`.
 
+Other switches of the headless build: `PORT_TEST_BOT=<n>` plays by itself (each number is another game), `PORT_TEST_TRACE=1` logs ball and score every
+frame, `PORT_EXTRAS=<bits>`, `PORT_CONTROLS`, `PORT_CIRCLE`, `PORT_TOUCH`, `PORT_FPS`, `PORT_BATTERY` and `PORT_SKIP_INTRO` set what the settings panel sets.
+The key script accepts touches as `T<x>.<y>`.
+
 The menu's bottom screen shows each table's best score and its name (each beside a small ruby or sapphire), the Pokédex (caught, list length,
 seen, with a bar: caught filled in, seen shown dimmer) and the controls. During a bonus stage the bottom screen shows that stage instead: its name, the running
 score, balls and coins, the best score of the table it belongs to, and the controls (the settings buttons are not
@@ -83,16 +122,12 @@ who holds it, and the Pokédex counts with the same bar. Test switches for the h
 acts as a visit to the HOME Menu at that frame, `PORT_TEST_BREAKBGM=<frame>` breaks the music's tracks;
 `scripts/check_gameplay.py` uses both.
 
-Tap **View** on the bottom settings panel to switch layouts. **Y** switches
-views during play. The renderer control shows the active table renderer and the
-setting saved for the next launch.
-
 The table screens (both views, with or without 3D) are put on the screens by the GPU:
 the CPU still composes the 240x480 table picture, the right-eye picture and our margin art,
 and `platform/gpu3ds.c` uploads them as textures and draws a few textured rectangles with citro3d
 (vertex shader `platform/shaders/blit.v.pica`, assembled by `picasso` at build time and embedded).
 The zoom, the camera and the margin art stay in `layout.c`. If citro3d cannot start the port falls
-back to the CPU presenter in `platform/ctr.c`; to force that, put a `0` in `sdmc:/3ds/pinball-rs/gpu.cfg`.
+back to the CPU presenter in `platform/ctr.c`; to force that, choose CPU under Settings, Screen, Drawn by (or put a `0` in `sdmc:/3ds/pinball-rs/gpu.cfg`).
 A boot guard (`gpu.pending`, removed after 600 good GPU frames, on a clean exit, or on a trip to the HOME Menu or sleep
 after at least 60 good frames) means a GPU path that hangs or
 crashes on a console cannot lock the game out: the next boot logs `gpu: SAFE BOOT` and uses the CPU presenter once.

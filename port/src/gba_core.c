@@ -232,7 +232,7 @@ void GbaDmaSet(int num, const void *src, void *dest, unsigned int control)
             if (dctl == 0 || dctl == 3) d++; else if (dctl == 1) d--;
         }
     }
-    PpuNoteTileWrite(dest, src, nbytes);
+    PpuNoteTileWrite(dest, src, nbytes, (u32)(uintptr_t)__builtin_return_address(0));
     IO32(base + 8) = control & ~0x80000000u;   // immediate transfers finish at once
 }
 
@@ -264,6 +264,34 @@ static u16 sTallRight[GBA_W * 240];
 static int sDepth;
 static int sWaited;
 static u32 sLastPresentMs;
+
+static void Quit(void)
+{
+    PortSystemSuspend();
+    PlatShutdown();
+    exit(0);
+}
+
+// The settings panel has the bottom screen: the game stands still (its last picture stays on the top screen) until it closes.
+static void RunPanel(int tall, PortPad *pad)
+{
+    int view = gPortView;
+    pad->down = 0;                          // the press that opened it is used up
+    while (PanelActive()) {
+        PanelStep(pad);
+        if (tall) PlatPresentTall(sTallFrame, sDepth > 0 ? sTallRight : NULL);
+        else PlatPresent(sFrame);
+        if (tall && gPortView != view) { LayoutCamera(); view = gPortView; }    // the other view needs its window placed
+        PerfFrameEnd();
+        PortUiAudioFrame();
+        PortSaveTick();
+        PortConfigTick();
+        LayoutStatusTick();
+        gPortFrame++;
+        if (!PlatPump()) Quit();
+        PlatPad(pad);
+    }
+}
 
 static void SetLine(int line)
 {
@@ -303,6 +331,9 @@ void GbaRunFrame(void)
             PerfFrameEnd();
             PortAudioFrame();
             PortSaveTick();
+            PortConfigTick();
+            PortStatsTick();
+            LayoutStatusTick();
             gPortFrame++;
             {   // canary: the game must not write past the IWRAM image (see prepare.py)
                 extern u8 gGbaIwramPad[];
@@ -311,9 +342,13 @@ void GbaRunFrame(void)
                     for (int i = 0; i < 0x2000; i += 4)
                         if (*(u32 *)(gGbaIwramPad + i)) { PlatLog("iwram pad written at +0x%x = %08x (frame %u)", i, *(u32 *)(gGbaIwramPad + i), (unsigned)gPortFrame); sPadNoted = 1; break; }
             }
+            if (!PlatPump()) Quit();
+            PortPad pad;
+            PlatPad(&pad);
+            u16 keys = PortInputFrame(&pad);
+            if (PanelActive()) { RunPanel(tall, &pad); keys = 0; }
             sLastPresentMs = PlatTicksMs();
-            if (!PlatPump()) { PortSaveFlushNow(); PlatShutdown(); exit(0); }
-            IO16(REG_KEYINPUT) = (~PortSystemKeys(PlatKeys())) & 0x3FF;
+            IO16(REG_KEYINPUT) = (~PortSystemKeys(keys)) & 0x3FF;
         }
     }
     SetLine(160);                          // callers resume inside VBlank

@@ -12,6 +12,7 @@
 #include "port.h"
 
 static __thread const u8 *sIo = gGbaIo;     // register file being read: live, or one latched scanline (tall mode)
+#define INL static inline __attribute__((always_inline))
 #define R16(off) (*(const u16 *)(sIo + (off)))
 
 enum { L_BG0, L_BG1, L_BG2, L_BG3, L_OBJ, L_BD };
@@ -250,7 +251,7 @@ static void PpuRenderLineSlow(int y, u16 *dst)
 // ======================================================================
 u8 gPpuForceSlow;                      // test switch: always use the general renderer
 
-static u16 sPal565[512];
+static u16 sPal565[512 + 16];            // the last 16: see PortSpoinkPalette
 static u16 sPalShadow[512];
 static u16 sOamShadow[512];
 static int sCacheValid;
@@ -267,8 +268,52 @@ static inline u16 To565(u16 c)
     return (u16)((r << 11) | (((g << 1) | (g >> 4)) << 5) | b);
 }
 
+// The colour effect in use: 0 none, 1 blend, 2 fade to white, 3 fade to black. The game often leaves a fade
+// switched on at strength 0 (for the whole of a catch), or a blend at 16:0. Neither changes a pixel.
+INL int Effect(u16 bld)
+{
+    int e = (bld >> 6) & 3;
+    if ((e & 2) && !(R16(0x54) & 0x1F)) return 0;
+    if (e == 1 && (R16(0x52) & 0x1F) >= 16 && !(R16(0x52) & 0x1F00)) return 0;
+    return e;
+}
+
 static int sBandPalDirty = 1;          // the palette changed since the band picture was drawn
 static u32 sPalChg[8];                 // background palette entries whose colour changed since the cached layers last looked
+
+// The egg cave at the top of the table and Spoink in the launch lane share one
+// sprite palette: the game loads the colours of whichever the camera is near.
+// The tall view shows both at once, so the palette in memory is always the
+// cave's (`cave`) and Spoink's own colours are kept here.
+#define SHARED_PAL 11
+#define SPOINK_TOP 300                 // sprites with the shared palette below this table row are Spoink
+static u16 sCavePal[16], sSpoinkPal[16];
+static int sSpoinkDirty;
+void PortSpoinkPalette(const void *cave, const void *spoink)
+{
+    if (!memcmp(sCavePal, cave, 32) && !memcmp(sSpoinkPal, spoink, 32)) return;
+    memcpy(sCavePal, cave, 32);
+    memcpy(sSpoinkPal, spoink, 32);
+    sSpoinkDirty = 1;
+}
+static void UpdateSpoinkPal(void)
+{
+    const u16 *now = (const u16 *)gGbaPltt + 256 + SHARED_PAL * 16;
+    int full = memcmp(now, sCavePal, 32) == 0, a = 0, b = 0;
+    if (!full) for (int i = 1; i < 16; i++) for (int k = 0; k < 15; k += 5) { a += (now[i] >> k) & 31; b += (sCavePal[i] >> k) & 31; }
+    for (int i = 0; i < 16; i++) {
+        u16 c = 0;
+        for (int k = 0; k < 15; k += 5) {
+            int v = (sSpoinkPal[i] >> k) & 31;
+            // the palette is being faded to black or white: fade Spoink's colours as far
+            if (!full && a <= b) v = b ? v * a / b : 0;
+            else if (!full) v = 31 - (31 - v) * (45 * 31 - a) / (45 * 31 - b);
+            c |= (u16)(v << k);
+        }
+        sPal565[512 + i] = To565(c);
+    }
+    sSpoinkDirty = 0;
+}
 
 // Reads the palette again and notes which background entries now show a different colour.
 static void UpdatePal565(void)
@@ -280,6 +325,7 @@ static void UpdatePal565(void)
         sPal565[i] = c;
     }
     memcpy(sPalShadow, gGbaPltt, sizeof sPalShadow);
+    UpdateSpoinkPal();
 }
 
 static void RebuildSprites(void)
@@ -337,7 +383,6 @@ typedef struct {
 } Ctx;
 enum { LY_BG0, LY_BG1, LY_BG2, LY_BG3, LY_OBJ, LY_BD, LY_SEMI, LY_NONE = 0xFF };
 
-#define INL static inline __attribute__((always_inline))
 
 INL void Px(Ctx *c, int x, u16 col, int layer, int track)
 {
@@ -522,7 +567,7 @@ void PpuRenderLine(int y, u16 *dst)
     }
 
     u16 bld = R16(0x50);
-    int effect = (bld >> 6) & 3, tgt1 = bld & 0x3F, tgt2 = (bld >> 8) & 0x3F;
+    int effect = Effect(bld), tgt1 = bld & 0x3F, tgt2 = (bld >> 8) & 0x3F;
     // Mosaic only does anything with a non-zero size; the game sets the BG
     // flag far more often than that.
     int mosaicBg = 0;
@@ -670,6 +715,7 @@ static void RebuildSpritesTall(void)
         sp->aff = (a1 >> 9) & 0x1F;
         sp->tile = a2 & 0x3FF;
         sp->palbase = bpp8 ? 0x100 : (0x100 | ((a2 >> 12) << 4));
+        if (!ui && !bpp8 && (a2 >> 12) == SHARED_PAL && oy >= SPOINK_TOP) sp->palbase = 0x200;
         for (int y = y0; y < y1; y++) {
             sTRow[base + y][sTRowN[base + y]++] = (u16)n;
             if (mode == 1) sTSemi[base + y] = 1;
@@ -736,14 +782,20 @@ INL void FastBgT(Ctx *c, int n, int y, int track, int world)
 // into the board's streaming window in video memory. That window holds only 22
 // of the board's tile rows (a row's slot is shared by rows 22 apart), but the
 // tall view draws the whole board from the picture buffers, so those copies
-// would never be seen. Every such copy is therefore noted here, assigned to the
-// board row whose own picture it resembles most, and used in place of the
-// buffer's tile when the layer is drawn.
+// would never be seen. Every such copy is therefore noted here for the board row
+// it belongs to and used in place of the buffer's tile when the layer is drawn.
+//
+// Which row that is: rows 22 apart share a slot, so a lamp's slot leaves up to
+// three rows. An unlit lamp is the board's own picture, so the row that looks
+// the same is the one. A lit lamp can look quite different (the SAVER lamp), so
+// each place in the game that copies a lamp picture (its return address) is
+// remembered with the row found for that tile, by the best likeness seen so far.
 #define LIGHT_ROWS 64
 static struct { u8 on; u8 data[32]; } sLight[LIGHT_ROWS][32];
-static s8 sSlotRow[22] = { -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1 };   // board row the streamer last copied into each window slot (exact)
-static unsigned sStLampExact, sStLampGuess, sStLampDrop;   // diagnostics for the perf log
-static s8 sLightRow[704];              // per window tile: the board row it was assigned to (-1: none yet)
+typedef struct { u32 site; s16 tile; s8 row; u8 like; } LampKey;   // one tile copied by one place in the game: its board row, and how alike they looked
+#define LAMP_KEYS 1024
+static LampKey sLamp[LAMP_KEYS];
+static unsigned sStLampExact, sStLampGuess, sStLampDrop;   // diagnostics for the perf log: known row, found just now, not a lamp
 static u32 sLightVer;
 static u8 sLightDirty[LIGHT_ROWS];     // board tile rows whose lamp pictures changed since the layer was last drawn
 static int sLightFull = 1;             // the whole layer has to be drawn again (after a reset)
@@ -751,7 +803,7 @@ static int sLightFull = 1;             // the whole layer has to be drawn again 
 void PpuLightReset(void)
 {
     memset(sLight, 0, sizeof sLight);
-    memset(sLightRow, -1, sizeof sLightRow);
+    memset(sLamp, 0, sizeof sLamp);
     sLightVer++;
     sLightFull = 1;
 }
@@ -761,52 +813,49 @@ static const u8 *BoardTile(int trow, int col)
     return (trow < 32 ? gBoardBGTileBuffer + trow * 0x400 : gBoardBGTileBufferAlt + (trow - 32) * 0x400) + col * 32;
 }
 
-void PpuNoteTileWrite(const void *dest, const void *src, u32 bytes)
+static LampKey *FindLamp(u32 site, int tile)
 {
-    static int first = 1;
-    if (first) { memset(sLightRow, -1, sizeof sLightRow); first = 0; }
-    const u8 *d = dest, *sr = src;
-    if (d < gGbaVram + 0x8000 || d >= gGbaVram + 0x8000 + 704 * 32 || bytes > 0x400) return;
-    if ((sr >= gBoardBGTileBuffer && sr < gBoardBGTileBuffer + 0x8000) ||
-        (sr >= gBoardBGTileBufferAlt && sr < gBoardBGTileBufferAlt + 0x8000)) {          // the streamer itself
-        u32 off = (u32)(d - (gGbaVram + 0x8000));
-        if (bytes == 0x400 && (off & 0x3FF) == 0 && off / 0x400 < 22) {
-            int alt = sr >= gBoardBGTileBufferAlt && sr < gBoardBGTileBufferAlt + 0x8000;
-            const u8 *base = alt ? gBoardBGTileBufferAlt : gBoardBGTileBuffer;
-            sSlotRow[off / 0x400] = (s8)((u32)(sr - base) / 0x400 + (alt ? 32 : 0));
-        }
-        return;
+    u32 h = (site * 2654435761u + (u32)tile * 40503u) >> 22;
+    for (int n = 0; n < 32; n++, h = (h + 1) & (LAMP_KEYS - 1)) {
+        LampKey *k = &sLamp[h];
+        if (k->site == site && k->tile == tile) return k;
+        if (!k->site) { k->site = site; k->tile = (s16)tile; k->row = -1; return k; }
     }
+    return NULL;
+}
+
+// The game copied `bytes` of tile pictures to `dest` in video memory; `site` tells the places that do so apart.
+void PpuNoteTileWrite(const void *dest, const void *src, u32 bytes, u32 site)
+{
+    const u8 *d = dest, *sr = src;
+    if (!gPortTall || d < gGbaVram + 0x8000 || d >= gGbaVram + 0x8000 + 704 * 32 || bytes >= 0x400) return;
+    if ((sr >= gBoardBGTileBuffer && sr < gBoardBGTileBuffer + 0x8000) ||
+        (sr >= gBoardBGTileBufferAlt && sr < gBoardBGTileBufferAlt + 0x8000)) return;          // the streamer itself
     u32 t0 = (u32)(d - (gGbaVram + 0x8000)) / 32;
     for (u32 i = 0; i * 32 < bytes && t0 + i < 704; i++) {
         u32 t = t0 + i, slot = t >> 5, col = t & 31;
         const u8 *w = d + i * 32;
-        int row = sSlotRow[slot];            // exact: the row the streamer put in this slot
-        if (row >= 0) {
-            // still require the picture to resemble that board tile: not every tile write here is a lamp
-            const u8 *b = BoardTile(row, col);
-            int eq = 0;
-            for (int k = 0; k < 32; k++) eq += b[k] == w[k];
-            if (eq <= 15) { sStLampDrop++; continue; }
-            sStLampExact++;
-        } else row = sLightRow[t];
-        if (row < 0) {
-            int best = -1, bestEq = 15;
+        LampKey *k = FindLamp(site, (int)t);
+        if (!k) { sStLampDrop++; continue; }
+        if (k->like < 32) {                  // not yet seen unlit: look for the row again
             for (int r = ((int)slot + 12) % 22; r < LIGHT_ROWS; r += 22) {
                 const u8 *b = BoardTile(r, col);
                 int eq = 0;
-                for (int k = 0; k < 32; k++) eq += b[k] == w[k];
-                if (eq > bestEq) { bestEq = eq; best = r; }
+                for (int j = 0; j < 32; j++) eq += b[j] == w[j];
+                if (eq > 15 && eq > k->like) {
+                    if (k->row >= 0 && k->row != r) { sLight[k->row][col].on = 0; sLightDirty[k->row] = 1; }   // the first guess was wrong
+                    k->like = (u8)eq; k->row = (s8)r;
+                }
             }
-            if (best < 0) { sStLampDrop++; continue; }
+            if (k->row < 0) { sStLampDrop++; continue; }
             sStLampGuess++;
-            sLightRow[t] = (s8)(row = best);
-        }
+        } else sStLampExact++;
+        const int row = k->row;
         if (!sLight[row][col].on || memcmp(sLight[row][col].data, w, 32)) {
             memcpy(sLight[row][col].data, w, 32);
             sLight[row][col].on = 1;
             sLightVer++;
-            if (row < LIGHT_ROWS) sLightDirty[row] = 1;
+            sLightDirty[row] = 1;
         }
     }
 }
@@ -1062,7 +1111,7 @@ static void ComposeRowT(int R, u16 *dst)
         return;
     }
     u16 bld = R16(0x50);
-    int effect = (bld >> 6) & 3, tgt1 = bld & 0x3F, tgt2 = (bld >> 8) & 0x3F;
+    int effect = Effect(bld), tgt1 = bld & 0x3F, tgt2 = (bld >> 8) & 0x3F;
     Ctx *c = &sCtx;
     u16 back = sPal565[0];
     int semiActive = sTSemi[R] && tgt2;
@@ -1239,7 +1288,7 @@ static int GpuEligible(void)
     u16 dispcnt = R16(0);
     if (dispcnt & 0xE080) { sWhy[1]++; return 0; }                              // forced blank, windows
     {   // alpha blending is not drawn by the GPU; a brightness fade of everything (all six targets) is, as one blended quad
-        u16 bld = R16(0x50); int effect = (bld >> 6) & 3;
+        u16 bld = R16(0x50); int effect = Effect(bld);
         if (effect == 1 || (effect >= 2 && (bld & 0x3F) != 0x3F)) { sWhy[2]++; return 0; }
         if (effect >= 2 && (dispcnt & 0x1000))
             for (int i = 0; i < sNTSpr; i++) if (sTSpr[i].flags & SF_SEMI) { sWhy[2]++; return 0; }   // semi sprites that blend skip the fade on the CPU path
@@ -1338,7 +1387,7 @@ void PpuRenderTall(u16 *dst, u16 *right, int depth)
     sUi0 = LayoutCamera();
     sApronRows = LayoutApron();
     static int palOk;
-    if (!palOk || memcmp(sPalShadow, gGbaPltt, sizeof sPalShadow)) {
+    if (!palOk || sSpoinkDirty || memcmp(sPalShadow, gGbaPltt, sizeof sPalShadow)) {
         UpdatePal565();
         palOk = 1;
     }

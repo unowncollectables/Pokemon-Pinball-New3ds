@@ -64,10 +64,10 @@ $(OBJ)/data/%.o: data/%.s
 $(OBJ)/data/port_ram.o: port_ram.s
 	$(CC) $(ARCH) -c $< -o $@
 
-$(OBJ)/port/%.o: $(PORT)/port/src/%.c $(PORT)/port/include/port.h
+$(OBJ)/port/%.o: $(PORT)/port/src/%.c $(wildcard $(PORT)/port/include/*.h)
 	$(CC) $(PORTCFLAGS) -c $< -o $@
 
-$(OBJ)/platform/%.o: $(PORT)/platform/%.c $(PORT)/port/include/port.h $(wildcard $(PORT)/platform/*.h)
+$(OBJ)/platform/%.o: $(PORT)/platform/%.c $(wildcard $(PORT)/port/include/*.h) $(wildcard $(PORT)/platform/*.h)
 	$(CC) $(PORTCFLAGS) -c $< -o $@
 
 # 3DS only: the vertex shader for the GPU presenter, assembled with picasso and embedded as a C array.
